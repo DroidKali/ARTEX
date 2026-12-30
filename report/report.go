@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/verification"
 )
 
 // Input bundles what the report needs.
@@ -35,6 +36,11 @@ type Input struct {
 	// row exists. Collapsing failure into absence would turn a database error into a
 	// statement about the finding.
 	Quality map[int64]db.FindingQuality
+
+	// Verification contains the independent firmware Claim/Verdict flow keyed
+	// by the standalone finding id. It is additive beside the legacy HTTP
+	// quality above and never changes the existing verification badge.
+	Verification map[int64]*verification.FindingVerification
 }
 
 // reportMaxGaps caps the coverage gap list of the report; the rest is counted.
@@ -287,6 +293,7 @@ func Markdown(in Input) string {
 			writeCVSSLine(&b, vector, f.Severity)
 			b.WriteString("\n")
 			writeAssessment(&b, f.Q, f.PoC, "####", true)
+			writeFirmwareVerification(&b, f.Q.RecordID, in.Verification)
 			b.WriteString(staleReportNotice(f.Q.ReportStale()))
 			// Reindent after the cap so the parse is bounded by reportMaxReportBytes.
 			b.WriteString(detailedReportShaped(reportBody(f.Q.Report, name, db.NormalizeSeverity(f.Severity), f.Severity), "**Detailed report:**",
@@ -312,6 +319,60 @@ func Markdown(in Input) string {
 	writeResidual(&b, in.Residual)
 
 	return b.String()
+}
+
+func writeFirmwareVerification(b *strings.Builder, findingID int64, all map[int64]*verification.FindingVerification) {
+	view := all[findingID]
+	if view == nil || len(view.Claims) == 0 {
+		return
+	}
+	b.WriteString("#### Firmware verification claims\n\n")
+	b.WriteString("These claims are independent of the legacy HTTP verification annotation above. ")
+	b.WriteString("A confirmed stack write does not confirm command execution or RCE unless that impact has its own confirmed claim.\n\n")
+	for _, claim := range view.Claims {
+		verdict := "unverified"
+		basis := "none"
+		if claim.HumanDecision != nil {
+			verdict = string(claim.HumanDecision.Decision)
+			if claim.MachineVerdict != nil {
+				basis = string(claim.MachineVerdict.ProofBasis)
+			}
+		} else if claim.MachineVerdict != nil {
+			verdict = string(claim.MachineVerdict.Verdict)
+			basis = string(claim.MachineVerdict.ProofBasis)
+		}
+		statement := strings.Join(strings.Fields(claim.Statement), " ")
+		fmt.Fprintf(b, "- **%s — %s** (`%s`): %s\n", claim.Kind, verdict, basis, statement)
+		if strings.TrimSpace(claim.Conditions) != "" {
+			fmt.Fprintf(b, "  - Condition: %s\n", strings.Join(strings.Fields(claim.Conditions), " "))
+		}
+		if claim.Stale {
+			b.WriteString("  - **Stale**: the claim or its evidence changed after this verdict.\n")
+		}
+		if claim.HumanDecision != nil {
+			fmt.Fprintf(b, "  - **Operator decision**: %s by %s.\n",
+				claim.HumanDecision.Decision,
+				strings.Join(strings.Fields(claim.HumanDecision.Actor.Name), " "))
+			writeVerificationRationale(b, claim.HumanDecision.Rationale)
+			if claim.MachineVerdict != nil {
+				fmt.Fprintf(b, "  - **Machine verdict retained**: %s (`%s`).\n",
+					claim.MachineVerdict.Verdict, claim.MachineVerdict.ProofBasis)
+				writeVerificationRationale(b, claim.MachineVerdict.Rationale)
+			}
+		} else if claim.MachineVerdict != nil {
+			writeVerificationRationale(b, claim.MachineVerdict.Rationale)
+		}
+	}
+	b.WriteString("\n")
+}
+
+func writeVerificationRationale(b *strings.Builder, rationale string) {
+	if strings.TrimSpace(rationale) == "" {
+		return
+	}
+	for _, line := range strings.Split(strings.TrimSpace(rationale), "\n") {
+		fmt.Fprintf(b, "    > %s\n", line)
+	}
 }
 
 // writeResidual lists what a coverage-mode task did not cover and why, so that a

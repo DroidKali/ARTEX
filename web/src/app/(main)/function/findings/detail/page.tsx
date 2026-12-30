@@ -15,6 +15,7 @@ import { FindingPoCPanel } from "@/components/finding-poc-panel";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import { FindingSummary } from "@/components/finding-summary";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
+import { FindingVerificationPanel } from "@/components/finding-verification-panel";
 import { Markdown } from "@/components/markdown";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { ScrollToEndArea } from "@/components/scroll-to-bottom-button";
@@ -366,6 +367,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
 
       <TabsContent value="overview" className="wrap-anywhere min-w-0 space-y-4">
         <FindingSummary finding={finding} />
+        <FindingVerificationPanel findingId={finding.finding_id ?? id} readOnly={Boolean(finding.inherited)} />
         <FindingEvidenceView finding={finding} />
         <FindingTrafficPanel
           findingId={id}

@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/verification"
 )
 
 // The exported report carries the coverage gaps and the completeness caveat;
@@ -556,5 +557,72 @@ func TestMarkdownLeavesOutTriagedFindings(t *testing.T) {
 	md = Markdown(Input{Title: "t", Findings: []*db.Node{triaged(2, "fp-sqli", db.FindingFalsePositive)}})
 	if !strings.Contains(md, "Confirmed findings: **0**") || !strings.Contains(md, "_No vulnerabilities confirmed this time._") {
 		t.Errorf("all-triaged report still claims findings:\n%s", md)
+	}
+}
+
+func TestMarkdownKeepsFirmwareImpactClaimsSeparate(t *testing.T) {
+	findingID := int64(42)
+	md := Markdown(Input{
+		Title:    "firmware",
+		Findings: []*db.Node{reportNode(1, "high", "parser stack write")},
+		Quality: map[int64]db.FindingQuality{
+			1: {FindingMeta: db.FindingMeta{ID: findingID}, VerificationStatus: db.VerificationUnverified},
+		},
+		Verification: map[int64]*verification.FindingVerification{
+			findingID: {Claims: []verification.ClaimView{
+				{
+					Claim: verification.Claim{Kind: verification.ClaimDefectExists, Statement: "a packet can write past the stack buffer"},
+					MachineVerdict: &verification.MachineVerdict{
+						Verdict: verification.VerdictConfirmed, ProofBasis: verification.BasisStaticAnalysis,
+						Rationale: "bounds check is absent on the packet length path",
+					},
+				},
+				{
+					Claim: verification.Claim{
+						Kind:       verification.ClaimDemonstratedImpact,
+						Statement:  "the stack write yields remote code execution",
+						Conditions: "requires a reachable management listener",
+					},
+					MachineVerdict: &verification.MachineVerdict{
+						Verdict: verification.VerdictBlocked, ProofBasis: verification.BasisNone,
+						Rationale: "no laboratory execution evidence shows control-flow control",
+					},
+				},
+				{
+					Claim: verification.Claim{
+						Kind:      verification.ClaimEntrypointReach,
+						Statement: "an unauthenticated management packet reaches the parser",
+					},
+					MachineVerdict: &verification.MachineVerdict{
+						Verdict: verification.VerdictBlocked, ProofBasis: verification.BasisNone,
+						Rationale: "the fixture did not establish reachability",
+					},
+					HumanDecision: &verification.HumanDecision{
+						Decision:  verification.VerdictConfirmed,
+						Rationale: "the operator reproduced the path on the rack",
+						Actor:     verification.Actor{Kind: "operator", Name: "alice"},
+					},
+				},
+			}},
+		},
+	})
+	for _, want := range []string{
+		"#### Firmware verification claims",
+		"confirmed stack write does not confirm command execution or RCE",
+		"**defect_exists — confirmed** (`static_analysis`)",
+		"**demonstrated_impact — blocked** (`none`)",
+		"no laboratory execution evidence shows control-flow control",
+		"**entrypoint_reachable — confirmed**",
+		"**Operator decision**: confirmed by alice.",
+		"the operator reproduced the path on the rack",
+		"**Machine verdict retained**: blocked (`none`).",
+		"the fixture did not establish reachability",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("missing %q in:\n%s", want, md)
+		}
+	}
+	if strings.Contains(md, "demonstrated_impact — confirmed") {
+		t.Fatalf("the report upgraded a blocked impact claim:\n%s", md)
 	}
 }

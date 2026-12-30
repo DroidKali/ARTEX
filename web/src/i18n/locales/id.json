@@ -3181,5 +3181,22 @@
   "Python PoC copied": "PoC Python disalin",
   "No Python script generated.": "Tidak ada skrip Python yang dibuat.",
   "Shell PoC copied": "PoC shell disalin",
-  "No shell script generated.": "Tidak ada skrip shell yang dibuat."
+  "No shell script generated.": "Tidak ada skrip shell yang dibuat.",
+  "Verification decision recorded": "Keputusan verifikasi dicatat",
+  "Decision failed: {error}": "Keputusan gagal: {error}",
+  "Not verified": "Belum diverifikasi",
+  "Operator decision": "Keputusan operator",
+  "Machine verdict": "Putusan mesin",
+  "Override machine decision": "Timpa keputusan mesin",
+  "Record decision": "Catat keputusan",
+  "Why are you changing the machine verdict?": "Mengapa Anda mengubah putusan mesin?",
+  "Verification queued": "Verifikasi dalam antrean",
+  "Verification could not start: {error}": "Verifikasi tidak dapat dimulai: {error}",
+  "Firmware verification": "Verifikasi firmware",
+  "Claims are verified independently from the legacy HTTP annotation shown above.": "Klaim diverifikasi secara independen dari anotasi HTTP lama yang ditampilkan di atas.",
+  "Verification running…": "Verifikasi berjalan…",
+  "Start independent verification": "Mulai verifikasi independen",
+  "Verification unavailable: {error}": "Verifikasi tidak tersedia: {error}",
+  "The latest verification run failed: {error}": "Proses verifikasi terbaru gagal: {error}",
+  "No firmware claims have been imported for this finding. Use the local verification evidence import command to add claims and immutable evidence.": "Belum ada klaim firmware yang diimpor untuk temuan ini. Gunakan perintah impor bukti verifikasi lokal untuk menambahkan klaim dan bukti yang tidak dapat diubah."
 }

@@ -3181,5 +3181,22 @@
   "Python PoC copied": "已複製 Python PoC",
   "No Python script generated.": "未產生 Python 腳本。",
   "Shell PoC copied": "已複製 Shell PoC",
-  "No shell script generated.": "未產生 Shell 腳本。"
+  "No shell script generated.": "未產生 Shell 腳本。",
+  "Verification decision recorded": "已記錄驗證結論",
+  "Decision failed: {error}": "結論記錄失敗：{error}",
+  "Not verified": "未驗證",
+  "Operator decision": "操作員結論",
+  "Machine verdict": "機器結論",
+  "Override machine decision": "覆寫機器結論",
+  "Record decision": "記錄結論",
+  "Why are you changing the machine verdict?": "為什麼要變更機器結論？",
+  "Verification queued": "驗證已排隊",
+  "Verification could not start: {error}": "無法啟動驗證：{error}",
+  "Firmware verification": "韌體驗證",
+  "Claims are verified independently from the legacy HTTP annotation shown above.": "這些 Claim 獨立於上方舊版 HTTP 驗證標註進行驗證。",
+  "Verification running…": "驗證執行中…",
+  "Start independent verification": "啟動獨立驗證",
+  "Verification unavailable: {error}": "驗證不可用：{error}",
+  "The latest verification run failed: {error}": "最近一次驗證執行失敗：{error}",
+  "No firmware claims have been imported for this finding. Use the local verification evidence import command to add claims and immutable evidence.": "此 Finding 尚未匯入韌體 Claim。請使用本機驗證證據匯入命令新增 Claim 和不可變證據。"
 }

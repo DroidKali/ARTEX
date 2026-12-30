@@ -40,6 +40,9 @@ justify it, and every autonomous action passes through scope rules, approval gat
   exploration graph says *what was tried, what it produced, and why*. Anchors link the two.
 - **Findings with evidence.** A recording MITM proxy and a browser extension capture real traffic;
   findings, evidence quotes and retests are tied to the exact request/response.
+- **Firmware claims stay bounded.** Versioned defect, reachability, trigger, and impact claims
+  are verified against immutable evidence with deterministic proof gates. See
+  [Firmware claim and evidence verification](docs/firmware-verification.md).
 - **Autonomy with brakes.** Human-in-the-loop approvals, argv-prefix rules, scope/deny gates,
   token and turn budgets, a target noise governor, and prompt-injection framing on tool output.
 - **Self-hosted and model-agnostic.** One Go binary with the Next.js UI embedded, PostgreSQL,

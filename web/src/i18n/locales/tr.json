@@ -3181,5 +3181,22 @@
   "Python PoC copied": "Python PoC kopyalandı",
   "No Python script generated.": "Python betiği oluşturulmadı.",
   "Shell PoC copied": "Kabuk PoC kopyalandı",
-  "No shell script generated.": "Kabuk betiği oluşturulmadı."
+  "No shell script generated.": "Kabuk betiği oluşturulmadı.",
+  "Verification decision recorded": "Doğrulama kararı kaydedildi",
+  "Decision failed: {error}": "Karar kaydedilemedi: {error}",
+  "Not verified": "Doğrulanmadı",
+  "Operator decision": "Operatör kararı",
+  "Machine verdict": "Makine kararı",
+  "Override machine decision": "Makine kararını geçersiz kıl",
+  "Record decision": "Kararı kaydet",
+  "Why are you changing the machine verdict?": "Makine kararını neden değiştiriyorsunuz?",
+  "Verification queued": "Doğrulama sıraya alındı",
+  "Verification could not start: {error}": "Doğrulama başlatılamadı: {error}",
+  "Firmware verification": "Yazılım doğrulaması",
+  "Claims are verified independently from the legacy HTTP annotation shown above.": "İddialar, yukarıda gösterilen eski HTTP açıklamasından bağımsız olarak doğrulanır.",
+  "Verification running…": "Doğrulama sürüyor…",
+  "Start independent verification": "Bağımsız doğrulamayı başlat",
+  "Verification unavailable: {error}": "Doğrulama kullanılamıyor: {error}",
+  "The latest verification run failed: {error}": "En son doğrulama çalışması başarısız oldu: {error}",
+  "No firmware claims have been imported for this finding. Use the local verification evidence import command to add claims and immutable evidence.": "Bu bulgu için yazılım iddiası içe aktarılmadı. İddia ve değiştirilemez kanıt eklemek için yerel doğrulama kanıtı içe aktarma komutunu kullanın."
 }

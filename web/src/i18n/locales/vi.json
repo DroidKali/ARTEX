@@ -3181,5 +3181,22 @@
   "Python PoC copied": "Đã sao chép PoC Python",
   "No Python script generated.": "Chưa tạo kịch bản Python.",
   "Shell PoC copied": "Đã sao chép PoC shell",
-  "No shell script generated.": "Chưa tạo kịch bản shell."
+  "No shell script generated.": "Chưa tạo kịch bản shell.",
+  "Verification decision recorded": "Đã ghi nhận quyết định xác minh",
+  "Decision failed: {error}": "Không thể ghi nhận quyết định: {error}",
+  "Not verified": "Chưa xác minh",
+  "Operator decision": "Quyết định của người vận hành",
+  "Machine verdict": "Phán quyết máy",
+  "Override machine decision": "Ghi đè quyết định máy",
+  "Record decision": "Ghi nhận quyết định",
+  "Why are you changing the machine verdict?": "Vì sao bạn thay đổi phán quyết máy?",
+  "Verification queued": "Đã xếp hàng xác minh",
+  "Verification could not start: {error}": "Không thể bắt đầu xác minh: {error}",
+  "Firmware verification": "Xác minh firmware",
+  "Claims are verified independently from the legacy HTTP annotation shown above.": "Các tuyên bố được xác minh độc lập với chú thích HTTP cũ hiển thị ở trên.",
+  "Verification running…": "Đang xác minh…",
+  "Start independent verification": "Bắt đầu xác minh độc lập",
+  "Verification unavailable: {error}": "Xác minh không khả dụng: {error}",
+  "The latest verification run failed: {error}": "Lần xác minh gần nhất thất bại: {error}",
+  "No firmware claims have been imported for this finding. Use the local verification evidence import command to add claims and immutable evidence.": "Chưa nhập tuyên bố firmware nào cho phát hiện này. Hãy dùng lệnh nhập bằng chứng xác minh cục bộ để thêm tuyên bố và bằng chứng bất biến."
 }

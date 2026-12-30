@@ -3181,5 +3181,22 @@
   "Python PoC copied": "PoC de Python copiado",
   "No Python script generated.": "No se generó ningún script de Python.",
   "Shell PoC copied": "PoC de shell copiado",
-  "No shell script generated.": "No se generó ningún script de shell."
+  "No shell script generated.": "No se generó ningún script de shell.",
+  "Verification decision recorded": "Decisión de verificación registrada",
+  "Decision failed: {error}": "No se pudo registrar la decisión: {error}",
+  "Not verified": "No verificado",
+  "Operator decision": "Decisión del operador",
+  "Machine verdict": "Veredicto automático",
+  "Override machine decision": "Anular decisión automática",
+  "Record decision": "Registrar decisión",
+  "Why are you changing the machine verdict?": "¿Por qué cambia el veredicto automático?",
+  "Verification queued": "Verificación en cola",
+  "Verification could not start: {error}": "No se pudo iniciar la verificación: {error}",
+  "Firmware verification": "Verificación de firmware",
+  "Claims are verified independently from the legacy HTTP annotation shown above.": "Las afirmaciones se verifican independientemente de la anotación HTTP heredada mostrada arriba.",
+  "Verification running…": "Verificación en curso…",
+  "Start independent verification": "Iniciar verificación independiente",
+  "Verification unavailable: {error}": "Verificación no disponible: {error}",
+  "The latest verification run failed: {error}": "La última ejecución de verificación falló: {error}",
+  "No firmware claims have been imported for this finding. Use the local verification evidence import command to add claims and immutable evidence.": "No se importaron afirmaciones de firmware para este hallazgo. Use el comando local de importación de evidencias de verificación para añadir afirmaciones y evidencias inmutables."
 }

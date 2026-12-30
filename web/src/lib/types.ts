@@ -610,6 +610,120 @@ export interface Finding {
   ts: string;
 }
 
+export type VerificationClaimKind =
+  | "defect_exists"
+  | "trigger_condition"
+  | "entrypoint_reachable"
+  | "demonstrated_impact";
+
+export type VerificationVerdict = "confirmed" | "refuted" | "inconclusive" | "blocked";
+
+export type VerificationProofBasis =
+  | "none"
+  | "static_analysis"
+  | "cryptographic_check"
+  | "lab_execution"
+  | "independent_reproduction";
+
+export interface VerificationActor {
+  kind: string;
+  name: string;
+  user_id?: number;
+}
+
+export interface VerificationClaim {
+  id: string;
+  lineage_id: string;
+  finding_id: number;
+  version: number;
+  current: boolean;
+  kind: VerificationClaimKind;
+  statement: string;
+  conditions?: string;
+  actor: VerificationActor;
+  created_at: string;
+  evidence: { evidence_id: string; role: "supports" | "contradicts" | "context" }[];
+  machine_verdict?: VerificationMachineVerdict;
+  human_decision?: VerificationHumanDecision;
+  stale: boolean;
+}
+
+export interface VerificationMachineVerdict {
+  id: string;
+  run_id: string;
+  claim_id: string;
+  verdict: VerificationVerdict;
+  proof_basis: VerificationProofBasis;
+  rationale: string;
+  evidence_ids: string[];
+  created_at: string;
+}
+
+export interface VerificationHumanDecision {
+  id: string;
+  claim_id: string;
+  run_id: string;
+  decision: VerificationVerdict;
+  rationale: string;
+  actor: VerificationActor;
+  created_at: string;
+}
+
+export interface VerificationCheck {
+  id: string;
+  evidence_ids: string[];
+  validator: string;
+  status: "passed" | "failed" | "skipped";
+  summary: string;
+  created_at: string;
+}
+
+export interface VerificationEvidence {
+  id: string;
+  finding_id: number;
+  source_key: string;
+  kind: string;
+  proof_basis: VerificationProofBasis;
+  description: string;
+  media_type: string;
+  original_name: string;
+  size_bytes: number;
+  sha256: string;
+  sensitivity: "normal" | "secret";
+  actor: VerificationActor;
+  imported_at: string;
+  checks?: VerificationCheck[];
+}
+
+export interface VerificationRun {
+  id: string;
+  finding_id: number;
+  status: "queued" | "running" | "completed" | "failed";
+  policy_version: string;
+  model: string;
+  snapshot_sha256: string;
+  actor: VerificationActor;
+  error?: string;
+  created_at: string;
+  started_at?: string;
+  finished_at?: string;
+}
+
+export interface FindingVerification {
+  finding_id: number;
+  policy_version: string;
+  claims: VerificationClaim[];
+  evidence: VerificationEvidence[];
+  runs: VerificationRun[];
+}
+
+export interface VerificationDecisionInput {
+  claim_id: string;
+  run_id: string;
+  decision: VerificationVerdict;
+  rationale: string;
+}
+
 // FindingsPage is the server-side paginated response of the findings list.
 export interface FindingsPage {
   items: Finding[];

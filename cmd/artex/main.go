@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	osuser "os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -33,6 +34,7 @@ import (
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server"
 	"github.com/Autumn-27/artex/telemetry"
+	"github.com/Autumn-27/artex/verification"
 )
 
 // configSnapshot is the single startup log line describing the effective
@@ -133,8 +135,9 @@ func run() int {
 		rotateOldSecretFile = flag.String("rotate-old-secret-file", "", clihelp.T("path to current secret.key (used with -rotate-secrets)", "jalur ke secret.key saat ini (digunakan bersama -rotate-secrets)"))
 		rotateNewSecretFile = flag.String("rotate-new-secret-file", "", clihelp.T("path to staged new secret.key (used with -rotate-secrets)", "jalur ke secret.key baru yang disiapkan (digunakan bersama -rotate-secrets)"))
 		// Scope export for the optional egress-guard overlay, invoked by egress-guard/export-scope.sh.
-		exportEgressGuardScope = flag.Bool("export-egress-guard-scope", false, clihelp.T("print the operator-approved task scope in the form egress-guard/export-scope.sh reads, and exit", "cetak cakupan tugas yang disetujui operator dalam format yang dibaca egress-guard/export-scope.sh, lalu keluar"))
-		exportEgressGuardTasks = flag.String("export-egress-guard-tasks", "", clihelp.T("comma-separated task ids for -export-egress-guard-scope (default: every task that is not finished)", "ID tugas yang dipisahkan koma untuk -export-egress-guard-scope (default: semua tugas yang belum selesai)"))
+		exportEgressGuardScope     = flag.Bool("export-egress-guard-scope", false, clihelp.T("print the operator-approved task scope in the form egress-guard/export-scope.sh reads, and exit", "cetak cakupan tugas yang disetujui operator dalam format yang dibaca egress-guard/export-scope.sh, lalu keluar"))
+		exportEgressGuardTasks     = flag.String("export-egress-guard-tasks", "", clihelp.T("comma-separated task ids for -export-egress-guard-scope (default: every task that is not finished)", "ID tugas yang dipisahkan koma untuk -export-egress-guard-scope (default: semua tugas yang belum selesai)"))
+		importVerificationEvidence = flag.String("import-verification-evidence", "", clihelp.T("import one local verification evidence package directory and exit", "impor satu direktori paket bukti verifikasi lokal lalu keluar"))
 	)
 	vedasRoot := flag.String("vedas-catalog-root", "", clihelp.T("inspect an operator-staged VEDAS catalog under this absolute directory and exit", "periksa katalog VEDAS yang ditempatkan operator di direktori absolut ini, lalu keluar"))
 	vedasRevision := flag.String("vedas-revision", "", clihelp.T("full commit SHA of the staged VEDAS snapshot", "SHA commit lengkap dari snapshot VEDAS yang disiapkan"))
@@ -155,11 +158,15 @@ func run() int {
 	if *exportEgressGuardScope {
 		modeCount++
 	}
+	if *importVerificationEvidence != "" {
+		modeCount++
+	}
 	if modeCount > 1 {
 		slog.Error("[cli] mutually exclusive modes requested",
 			"vedas", vedasMode,
 			"rotate_secrets", *rotateSecrets,
 			"export_egress_guard_scope", *exportEgressGuardScope,
+			"import_verification_evidence", *importVerificationEvidence != "",
 		)
 		return 1
 	}
@@ -185,6 +192,9 @@ func run() int {
 	}
 	if *exportEgressGuardScope {
 		return runExportEgressGuardScope(*exportEgressGuardTasks, os.Stdout)
+	}
+	if *importVerificationEvidence != "" {
+		return runImportVerificationEvidence(*importVerificationEvidence, *dataDir, config.KeyDir())
 	}
 
 	// hand the build version and source revision to the server package so
@@ -475,6 +485,51 @@ func runExportEgressGuardScope(tasksCSV string, out io.Writer) int {
 	}
 	if err := scope.Render(out); err != nil {
 		slog.Error("[egress-guard-export] write failed", "err", err)
+		return 1
+	}
+	return 0
+}
+
+// runImportVerificationEvidence imports one operator-owned package without
+// starting the HTTP server or any Agent. Evidence bytes are encrypted by the
+// normal ARTEX secret key before the database commit.
+func runImportVerificationEvidence(packageDir, dataDir, keyDir string) int {
+	dsn, _, err := config.PostgresDSN()
+	if err != nil {
+		slog.Error("[verification-import] database DSN unavailable", "err", err)
+		return 1
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		slog.Error("[verification-import] open database failed", "err", err)
+		return 1
+	}
+	defer pg.Close()
+	if err := pg.InitSecrets(keyDir); err != nil {
+		slog.Error("[verification-import] secrets at rest unavailable", "err", err)
+		return 1
+	}
+	vault, err := verification.NewVault(filepath.Join(dataDir, "verification"))
+	if err != nil {
+		slog.Error("[verification-import] open evidence vault failed", "err", err)
+		return 1
+	}
+	actorName := "local-operator"
+	if user, userErr := osuser.Current(); userErr == nil && strings.TrimSpace(user.Username) != "" {
+		actorName = user.Username
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	result, err := verification.NewStore(pg, vault).ImportPackage(ctx, packageDir, verification.Actor{
+		Kind: verification.ActorKindLocalCLI,
+		Name: actorName,
+	})
+	if err != nil {
+		slog.Error("[verification-import] import failed", "err", err)
+		return 1
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
+		slog.Error("[verification-import] write result failed", "err", err)
 		return 1
 	}
 	return 0

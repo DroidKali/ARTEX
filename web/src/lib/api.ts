@@ -69,6 +69,7 @@ import type {
   FindingsPage,
   FindingTraffic,
   FindingTrafficDetail,
+  FindingVerification,
   FrontierKey,
   IntentAsset,
   InterceptApprovalFilter,
@@ -146,6 +147,8 @@ import type {
   TrafficStreamDirection,
   TrafficStreamPage,
   UsageStats,
+  VerificationDecisionInput,
+  VerificationRun,
   VerifyReplayRequest,
   VerifyReplayResponse,
   WorkspaceFile,
@@ -1004,6 +1007,12 @@ export const api = {
   },
   // Vulnerability lineage: the subgraph (nodes + edges) from the vulnerability node back to the task's initial node.
   findingLineage: (id: string) => get<{ nodes: TaskNode[]; edges: Edge[] }>(`/exploration/findings/${id}/lineage`),
+  findingVerification: (id: string) =>
+    get<FindingVerification>(`/exploration/findings/${encodeURIComponent(id)}/verification`),
+  startFindingVerification: (id: string) =>
+    post<VerificationRun>(`/exploration/findings/${encodeURIComponent(id)}/verification/runs`, {}),
+  decideFindingVerification: (id: string, input: VerificationDecisionInput) =>
+    post(`/exploration/findings/${encodeURIComponent(id)}/verification/decisions`, input),
   setFindingStatus: (id: string, status: FindingStatus) => patch<Finding>(`/exploration/findings/${id}`, { status }),
   setFindingReportState: (id: string, report_state: FindingReportState) =>
     patch<Finding>(`/exploration/findings/${id}`, { report_state }),

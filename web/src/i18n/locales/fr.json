@@ -3181,5 +3181,22 @@
   "Python PoC copied": "PoC Python copié",
   "No Python script generated.": "Aucun script Python généré.",
   "Shell PoC copied": "PoC shell copié",
-  "No shell script generated.": "Aucun script shell généré."
+  "No shell script generated.": "Aucun script shell généré.",
+  "Verification decision recorded": "Décision de vérification enregistrée",
+  "Decision failed: {error}": "Échec de l’enregistrement de la décision : {error}",
+  "Not verified": "Non vérifié",
+  "Operator decision": "Décision de l’opérateur",
+  "Machine verdict": "Verdict automatique",
+  "Override machine decision": "Remplacer la décision automatique",
+  "Record decision": "Enregistrer la décision",
+  "Why are you changing the machine verdict?": "Pourquoi modifiez-vous le verdict automatique ?",
+  "Verification queued": "Vérification en file d’attente",
+  "Verification could not start: {error}": "Impossible de démarrer la vérification : {error}",
+  "Firmware verification": "Vérification du firmware",
+  "Claims are verified independently from the legacy HTTP annotation shown above.": "Les affirmations sont vérifiées indépendamment de l’annotation HTTP héritée affichée ci-dessus.",
+  "Verification running…": "Vérification en cours…",
+  "Start independent verification": "Lancer une vérification indépendante",
+  "Verification unavailable: {error}": "Vérification indisponible : {error}",
+  "The latest verification run failed: {error}": "La dernière exécution de vérification a échoué : {error}",
+  "No firmware claims have been imported for this finding. Use the local verification evidence import command to add claims and immutable evidence.": "Aucune affirmation de firmware n’a été importée pour ce résultat. Utilisez la commande locale d’importation des preuves de vérification pour ajouter des affirmations et des preuves immuables."
 }

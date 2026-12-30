@@ -40,6 +40,7 @@ import (
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/traffic"
+	vf "github.com/Autumn-27/artex/verification"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
@@ -54,13 +55,16 @@ var BuildVersion = "dev"
 // Server exposes the ARTEX backend over a JSON HTTP API for the shadcn/ui
 // frontend.
 type Server struct {
-	dreamer       *dreamerService
-	dnslogService dnslogService
-	dnslogWG      sync.WaitGroup
-	dnslogCfgFn   func() (dnslogConfigValue, error) // optional test seam; nil reads DB setting
-	m             *Manager
-	engine        *Engine
-	ctx           context.Context
+	dreamer         *dreamerService
+	dnslogService   dnslogService
+	dnslogWG        sync.WaitGroup
+	verificationWG  sync.WaitGroup
+	dnslogCfgFn     func() (dnslogConfigValue, error) // optional test seam; nil reads DB setting
+	m               *Manager
+	engine          *Engine
+	ctx             context.Context
+	verification    *vf.Service
+	verificationErr error
 
 	proxyChecks sync.Map // ids of the proxy pool entries being checked
 
@@ -317,6 +321,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
 	agent.SetPyExecCommand(s.pyExecCommand)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
+	s.startVerification(dataDir)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
 			Mode:          s.sandboxMode,
@@ -712,6 +717,7 @@ func (s *Server) Wait(ctx context.Context) error {
 	go func() {
 		s.conversationWG.Wait()
 		s.archiveWG.Wait()
+		s.verificationWG.Wait()
 		if s.dreamer != nil {
 			s.dreamer.wg.Wait()
 		}
@@ -1420,6 +1426,10 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/exploration/findings/{id}/retests", perm.Authenticated, s.startFindingRetest)
 	s.handle(mux, "GET /api/exploration/findings/{id}/poc-bundle", perm.Authenticated, s.getFindingPoCBundle)
 	s.handle(mux, "POST /api/exploration/findings/{id}/verify-replay", perm.Authenticated, s.verifyFindingReplay)
+	s.handle(mux, "GET /api/exploration/findings/{id}/verification", perm.Authenticated, s.getFindingVerification)
+	s.handle(mux, "POST /api/exploration/findings/{id}/verification/runs", perm.Authenticated, s.startFindingVerification)
+	s.handle(mux, "POST /api/exploration/findings/{id}/verification/decisions", perm.Authenticated, s.decideFindingVerification)
+	s.handle(mux, "PATCH /api/exploration/findings/{id}/verification/claims/{claim_id}", perm.Authenticated, s.reviseFindingVerificationClaim)
 	s.handle(mux, "PATCH /api/exploration/findings/{id}", perm.Authenticated, s.patchFinding)
 	s.handle(mux, "POST /api/exploration/findings/bulk-status", perm.Authenticated, s.bulkPatchFindingStatus)
 	s.handle(mux, "POST /api/exploration/findings/bulk-report-state", perm.Authenticated, s.bulkPatchFindingReportState)
@@ -6259,6 +6269,7 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	// be retried, so a failed read fails loudly instead of rendering every finding as
 	// "not assessed" — a database error must never become a claim about the finding.
 	quality := map[int64]db.FindingQuality{} // pg-less deployments have no standalone rows at all
+	var verificationViews map[int64]*vf.FindingVerification
 	if s.m.pg != nil {
 		var err error
 		if quality, err = s.m.pg.FindingQualityByNodeID(taskID); err != nil {
@@ -6266,11 +6277,23 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, "report unavailable: the finding quality lookup failed, retry")
 			return
 		}
+		if s.verification != nil {
+			verificationViews, err = s.verification.Store().FindingsForTask(r.Context(), taskID)
+			if err != nil {
+				log.Printf("[report] task=%s firmware verification: %v", t.ID, err)
+				writeErr(w, 500, "report unavailable: the firmware verification lookup failed, retry")
+				return
+			}
+		} else if s.verificationErr != nil {
+			log.Printf("[report] task=%s firmware verification unavailable: %v", t.ID, s.verificationErr)
+			writeErr(w, 500, "report unavailable: firmware verification storage is unavailable")
+			return
+		}
 	}
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings, Coverage: ledger,
-		Quality: quality, Residual: residual,
+		Quality: quality, Verification: verificationViews, Residual: residual,
 	})
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)

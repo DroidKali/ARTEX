@@ -3181,5 +3181,22 @@
   "Python PoC copied": "已复制 Python PoC",
   "No Python script generated.": "未生成 Python 脚本。",
   "Shell PoC copied": "已复制 Shell PoC",
-  "No shell script generated.": "未生成 Shell 脚本。"
+  "No shell script generated.": "未生成 Shell 脚本。",
+  "Verification decision recorded": "已记录验证结论",
+  "Decision failed: {error}": "结论记录失败：{error}",
+  "Not verified": "未验证",
+  "Operator decision": "操作员结论",
+  "Machine verdict": "机器结论",
+  "Override machine decision": "覆盖机器结论",
+  "Record decision": "记录结论",
+  "Why are you changing the machine verdict?": "为什么要更改机器结论？",
+  "Verification queued": "验证已排队",
+  "Verification could not start: {error}": "无法启动验证：{error}",
+  "Firmware verification": "固件验证",
+  "Claims are verified independently from the legacy HTTP annotation shown above.": "这些 Claim 独立于上方旧版 HTTP 验证标注进行验证。",
+  "Verification running…": "验证运行中…",
+  "Start independent verification": "启动独立验证",
+  "Verification unavailable: {error}": "验证不可用：{error}",
+  "The latest verification run failed: {error}": "最近一次验证运行失败：{error}",
+  "No firmware claims have been imported for this finding. Use the local verification evidence import command to add claims and immutable evidence.": "此 Finding 尚未导入固件 Claim。请使用本地验证证据导入命令添加 Claim 和不可变证据。"
 }

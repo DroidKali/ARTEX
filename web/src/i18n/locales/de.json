@@ -3181,5 +3181,22 @@
   "Python PoC copied": "Python-PoC kopiert",
   "No Python script generated.": "Kein Python-Skript erzeugt.",
   "Shell PoC copied": "Shell-PoC kopiert",
-  "No shell script generated.": "Kein Shell-Skript erzeugt."
+  "No shell script generated.": "Kein Shell-Skript erzeugt.",
+  "Verification decision recorded": "Verifikationsentscheidung gespeichert",
+  "Decision failed: {error}": "Entscheidung fehlgeschlagen: {error}",
+  "Not verified": "Nicht verifiziert",
+  "Operator decision": "Operator-Entscheidung",
+  "Machine verdict": "Maschinenentscheidung",
+  "Override machine decision": "Maschinenentscheidung überschreiben",
+  "Record decision": "Entscheidung speichern",
+  "Why are you changing the machine verdict?": "Warum ändern Sie die Maschinenentscheidung?",
+  "Verification queued": "Verifikation in Warteschlange",
+  "Verification could not start: {error}": "Verifikation konnte nicht gestartet werden: {error}",
+  "Firmware verification": "Firmware-Verifikation",
+  "Claims are verified independently from the legacy HTTP annotation shown above.": "Claims werden unabhängig von der oben gezeigten HTTP-Legacy-Annotation verifiziert.",
+  "Verification running…": "Verifikation läuft…",
+  "Start independent verification": "Unabhängige Verifikation starten",
+  "Verification unavailable: {error}": "Verifikation nicht verfügbar: {error}",
+  "The latest verification run failed: {error}": "Der letzte Verifikationslauf ist fehlgeschlagen: {error}",
+  "No firmware claims have been imported for this finding. Use the local verification evidence import command to add claims and immutable evidence.": "Für diesen Fund wurden keine Firmware-Claims importiert. Verwenden Sie den lokalen Importbefehl für Verifikationsnachweise, um Claims und unveränderliche Nachweise hinzuzufügen."
 }

@@ -2432,6 +2432,23 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         })),
     };
   }
+  if (
+    seg[0] === "exploration" &&
+    seg[1] === "findings" &&
+    seg[3] === "verification" &&
+    seg.length === 4 &&
+    m === "GET"
+  ) {
+    const finding = mockFindings.find((item) => item.id === seg[2]);
+    if (!finding) throw new ApiError("finding not found", 404);
+    return {
+      finding_id: Number(finding.finding_id) || 0,
+      policy_version: "firmware-claims-v1",
+      claims: [],
+      evidence: [],
+      runs: [],
+    };
+  }
   if (seg[0] === "exploration" && seg[1] === "findings" && seg[3] === "poc-bundle" && seg.length === 4 && m === "GET") {
     const finding = mockFindings.find((item) => item.id === seg[2]);
     if (!finding) throw new ApiError("finding not found", 404);
