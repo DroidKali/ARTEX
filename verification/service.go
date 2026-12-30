@@ -3,10 +3,11 @@ package verification
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 type Service struct {
@@ -14,18 +15,36 @@ type Service struct {
 	models ModelSource
 }
 
-func NewService(store *Store, models ModelSource) *Service {
-	return &Service{store: store, models: models}
+func NewService(database *db.DB, vault *Vault, models ModelSource) *Service {
+	return newService(NewStore(database, vault), models)
 }
 
-func (s *Service) Store() *Store { return s.store }
+func newService(store *Store, models ModelSource) *Service {
+	return &Service{store: store, models: models}
+}
 
 func (s *Service) StartRun(ctx context.Context, findingID int64, actor Actor) (*Run, error) {
 	return s.store.StartRun(ctx, findingID, actor)
 }
 
-func (s *Service) Decision(ctx context.Context, findingID int64, claimID, runID string, decision Verdict, rationale string, actor Actor) (*HumanDecision, error) {
-	return s.store.AddDecision(ctx, findingID, claimID, runID, decision, rationale, actor)
+func (s *Service) FindingVerification(ctx context.Context, findingID int64) (*FindingVerification, error) {
+	return s.store.FindingVerification(ctx, findingID)
+}
+
+func (s *Service) FindingsForTask(ctx context.Context, taskID int64) (map[int64]*FindingVerification, error) {
+	return s.store.FindingsForTask(ctx, taskID)
+}
+
+func (s *Service) ImportPackage(ctx context.Context, dir string, actor Actor) (*ImportResult, error) {
+	return s.store.ImportPackage(ctx, dir, actor)
+}
+
+func (s *Service) ReviseClaim(ctx context.Context, findingID int64, input ReviseClaimInput) (*Claim, error) {
+	return s.store.ReviseClaim(ctx, findingID, input)
+}
+
+func (s *Service) Decision(ctx context.Context, findingID int64, input DecisionInput) (*HumanDecision, error) {
+	return s.store.AddDecision(ctx, findingID, input)
 }
 
 // ProcessOne claims and completes at most one queued verification run. A
@@ -59,7 +78,7 @@ func (s *Service) ProcessOne(ctx context.Context) (bool, error) {
 			excerpts[ev.ID] = sanitizeForModel(string(raw))
 		}
 	}
-	prompt, err := buildReviewPrompt(ReviewInput{Snapshot: claimed.Snapshot, Excerpts: excerpts})
+	system, prompt, err := buildReviewPrompt(ReviewInput{Snapshot: claimed.Snapshot, Excerpts: excerpts})
 	if err != nil {
 		return fail("could not build verification input: "+err.Error(), err)
 	}
@@ -67,7 +86,7 @@ func (s *Service) ProcessOne(ctx context.Context) (bool, error) {
 	if err != nil {
 		return fail("verification model is unavailable: "+err.Error(), err)
 	}
-	text, name, err := model.CompleteVerification(ctx, verificationSystemPrompt(), prompt)
+	text, name, err := model.CompleteVerification(ctx, system, prompt)
 	if err != nil {
 		return fail("verification model call failed: "+err.Error(), err)
 	}
@@ -93,14 +112,38 @@ func (s *Service) RunLoop(ctx context.Context) {
 	if s == nil || s.store == nil || s.store.db == nil {
 		return
 	}
-	_ = s.store.RecoverInterrupted(ctx)
 	timer := time.NewTimer(0)
 	defer timer.Stop()
+	var lease *WorkerLease
+	defer func() {
+		if lease != nil {
+			lease.Release()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
+		}
+		if lease == nil {
+			var err error
+			lease, err = s.store.AcquireWorkerLease(ctx)
+			if err != nil {
+				timer.Reset(5 * time.Second)
+				continue
+			}
+			if lease == nil {
+				timer.Reset(2 * time.Second)
+				continue
+			}
+			_ = s.store.RecoverInterrupted(ctx)
+		}
+		if err := lease.Valid(ctx); err != nil {
+			lease.Release()
+			lease = nil
+			timer.Reset(100 * time.Millisecond)
+			continue
 		}
 		processed, err := s.ProcessOne(ctx)
 		if err != nil {
@@ -110,18 +153,9 @@ func (s *Service) RunLoop(ctx context.Context) {
 			continue
 		}
 		if processed {
-			timer.Reset(timerInterval())
+			timer.Reset(100 * time.Millisecond)
 		} else {
 			timer.Reset(2 * time.Second)
 		}
 	}
-}
-
-var timerInterval = func() time.Duration { return 100 * time.Millisecond }
-
-func (s *Service) FormatForLog(err error) string {
-	if err == nil {
-		return ""
-	}
-	return fmt.Sprintf("%v", err)
 }

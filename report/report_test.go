@@ -569,41 +569,47 @@ func TestMarkdownKeepsFirmwareImpactClaimsSeparate(t *testing.T) {
 			1: {FindingMeta: db.FindingMeta{ID: findingID}, VerificationStatus: db.VerificationUnverified},
 		},
 		Verification: map[int64]*verification.FindingVerification{
-			findingID: {Claims: []verification.ClaimView{
-				{
-					Claim: verification.Claim{Kind: verification.ClaimDefectExists, Statement: "a packet can write past the stack buffer"},
-					MachineVerdict: &verification.MachineVerdict{
-						Verdict: verification.VerdictConfirmed, ProofBasis: verification.BasisStaticAnalysis,
-						Rationale: "bounds check is absent on the packet length path",
+			findingID: {
+				Runs: []verification.Run{{
+					ID: "run-7", Status: verification.RunFailed,
+					Error: "evidence integrity check failed after the run started",
+				}},
+				Claims: []verification.ClaimView{
+					{
+						Claim: verification.Claim{Kind: verification.ClaimDefectExists, Statement: "a packet can write past the stack buffer"},
+						MachineVerdict: &verification.MachineVerdict{
+							Verdict: verification.VerdictConfirmed, ProofBasis: verification.BasisStaticAnalysis,
+							Rationale: "bounds check is absent on the packet length path",
+						},
 					},
-				},
-				{
-					Claim: verification.Claim{
-						Kind:       verification.ClaimDemonstratedImpact,
-						Statement:  "the stack write yields remote code execution",
-						Conditions: "requires a reachable management listener",
+					{
+						Claim: verification.Claim{
+							Kind:       verification.ClaimDemonstratedImpact,
+							Statement:  "the stack write yields remote code execution",
+							Conditions: "requires a reachable management listener",
+						},
+						MachineVerdict: &verification.MachineVerdict{
+							Verdict: verification.VerdictBlocked, ProofBasis: verification.BasisNone,
+							Rationale: "no laboratory execution evidence shows control-flow control",
+						},
 					},
-					MachineVerdict: &verification.MachineVerdict{
-						Verdict: verification.VerdictBlocked, ProofBasis: verification.BasisNone,
-						Rationale: "no laboratory execution evidence shows control-flow control",
+					{
+						Claim: verification.Claim{
+							Kind:      verification.ClaimEntrypointReach,
+							Statement: "an unauthenticated management packet reaches the parser",
+						},
+						MachineVerdict: &verification.MachineVerdict{
+							Verdict: verification.VerdictBlocked, ProofBasis: verification.BasisNone,
+							Rationale: "the fixture did not establish reachability",
+						},
+						HumanDecision: &verification.HumanDecision{
+							Decision:   verification.VerdictConfirmed,
+							ProofBasis: verification.BasisLabExecution,
+							Rationale:  "the operator reproduced the path on the rack",
+							Actor:      verification.Actor{Kind: "operator", Name: "alice"},
+						},
 					},
-				},
-				{
-					Claim: verification.Claim{
-						Kind:      verification.ClaimEntrypointReach,
-						Statement: "an unauthenticated management packet reaches the parser",
-					},
-					MachineVerdict: &verification.MachineVerdict{
-						Verdict: verification.VerdictBlocked, ProofBasis: verification.BasisNone,
-						Rationale: "the fixture did not establish reachability",
-					},
-					HumanDecision: &verification.HumanDecision{
-						Decision:  verification.VerdictConfirmed,
-						Rationale: "the operator reproduced the path on the rack",
-						Actor:     verification.Actor{Kind: "operator", Name: "alice"},
-					},
-				},
-			}},
+				}},
 		},
 	})
 	for _, want := range []string{
@@ -612,11 +618,13 @@ func TestMarkdownKeepsFirmwareImpactClaimsSeparate(t *testing.T) {
 		"**defect_exists — confirmed** (`static_analysis`)",
 		"**demonstrated_impact — blocked** (`none`)",
 		"no laboratory execution evidence shows control-flow control",
-		"**entrypoint_reachable — confirmed**",
-		"**Operator decision**: confirmed by alice.",
+		"**entrypoint_reachable — confirmed** (`lab_execution`)",
+		"**Operator decision**: confirmed (`lab_execution`) by alice.",
 		"the operator reproduced the path on the rack",
 		"**Machine verdict retained**: blocked (`none`).",
 		"the fixture did not establish reachability",
+		"#### Firmware verification runs",
+		"`run-7` — failed: evidence integrity check failed after the run started",
 	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("missing %q in:\n%s", want, md)

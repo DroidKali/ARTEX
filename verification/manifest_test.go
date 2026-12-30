@@ -55,8 +55,8 @@ func TestPrivateKeyCertificateCheckNeverReturnsKeyMaterial(t *testing.T) {
 	t.Parallel()
 	priv, cert, _ := testKeyAndCertificate(t)
 	ev := map[string]loadedEvidence{
-		"key":  {entry: ImportEvidence{Key: "key", File: "key.pem"}, plain: priv},
-		"cert": {entry: ImportEvidence{Key: "cert", File: "cert.pem"}, plain: cert},
+		"key":  {plain: priv},
+		"cert": {plain: cert},
 	}
 	got := evaluateCheck(ImportCheck{
 		Type:   "private_key_matches_certificate",
@@ -74,8 +74,8 @@ func TestPrivateKeyAuthorizedKeyCheck(t *testing.T) {
 	t.Parallel()
 	priv, _, authorized := testKeyAndCertificate(t)
 	ev := map[string]loadedEvidence{
-		"key":  {entry: ImportEvidence{Key: "key", File: "key.pem"}, plain: priv},
-		"auth": {entry: ImportEvidence{Key: "auth", File: "authorized_keys"}, plain: authorized},
+		"key":  {plain: priv},
+		"auth": {plain: authorized},
 	}
 	got := evaluateCheck(ImportCheck{
 		Type:   "private_key_matches_authorized_key",
@@ -83,6 +83,25 @@ func TestPrivateKeyAuthorizedKeyCheck(t *testing.T) {
 	}, ev)
 	if got.Status != "passed" {
 		t.Fatalf("check = %+v", got)
+	}
+}
+
+func TestCryptographicCheckRejectsUnrelatedInputs(t *testing.T) {
+	t.Parallel()
+	check := ImportCheck{
+		Type: "private_key_matches_certificate",
+		Inputs: map[string]string{
+			"private_key": "key",
+			"certificate": "cert",
+			"unused":      "other-crypto-evidence",
+		},
+	}
+	if err := validateCheck(check); err == nil {
+		t.Fatal("validateCheck accepted an unrelated input")
+	}
+	got := evaluateCheck(check, nil)
+	if got.Status != CheckFailed || len(got.InputKeys) != 0 {
+		t.Fatalf("evaluateCheck() = %+v, want rejected check with no credited inputs", got)
 	}
 }
 
@@ -98,6 +117,38 @@ func TestPackageRejectsPathTraversal(t *testing.T) {
 	}
 	if err := validatePackageShape(&pkg); err == nil {
 		t.Fatal("path traversal was accepted")
+	}
+}
+
+func TestPackageRejectsProofBasisThatDoesNotMatchEvidenceKind(t *testing.T) {
+	t.Parallel()
+	pkg := ImportPackage{
+		FormatVersion: PackageFormatVersion, TaskID: 1, FindingID: 1,
+		Claims: []ImportClaim{{Key: "c", Kind: ClaimDemonstratedImpact, Statement: "x"}},
+		Evidence: []ImportEvidence{{
+			Key: "e", Kind: EvidenceStatic, ProofBasis: BasisLabExecution,
+			Description: "x", File: "proof.txt", MediaType: "text/plain", Sensitivity: SensitivityNormal,
+		}},
+	}
+	if err := validatePackageShape(&pkg); err == nil {
+		t.Fatal("static evidence with lab_execution proof basis was accepted")
+	}
+}
+
+func TestPackageRejectsDuplicateJSONObjectMembers(t *testing.T) {
+	t.Parallel()
+	cases := []string{
+		`{"format_version":1,"format_version":1}`,
+		`{"claims":[{"key":"a","key":"b"}]}`,
+	}
+	for i, raw := range cases {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadPackage(dir); err == nil {
+			t.Errorf("case %d: duplicate JSON member was accepted: %s", i, raw)
+		}
 	}
 }
 

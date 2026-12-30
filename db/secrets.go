@@ -134,6 +134,9 @@ type secretBox struct {
 	aead cipher.AEAD
 	// proxyPoolHashKey keys the proxy pool's address uniqueness hash.
 	proxyPoolHashKey []byte
+	// fingerprint lets another process detect that the database has advanced
+	// to a different active secret key.
+	fingerprint string
 }
 
 var activeSecretBox atomic.Pointer[secretBox]
@@ -167,7 +170,11 @@ func newSecretBox(key []byte) (*secretBox, error) { // key: 32 bytes, see parseS
 		return nil, err
 	}
 	aead, err := cipher.NewGCM(block)
-	return &secretBox{aead: aead, proxyPoolHashKey: deriveSubKey(key, proxyPoolHashDomain)}, err
+	fingerprint := sha256.Sum256(key)
+	return &secretBox{
+		aead: aead, proxyPoolHashKey: deriveSubKey(key, proxyPoolHashDomain),
+		fingerprint: hex.EncodeToString(fingerprint[:]),
+	}, err
 }
 
 func isEncrypted(v string) bool { return strings.HasPrefix(v, secretPrefix) }
@@ -289,6 +296,40 @@ func parseSecretKey(s string) ([]byte, error) {
 	return nil, errors.New("must be 32 bytes, base64 or hex encoded")
 }
 
+const secretKeyFingerprintSetting = "secrets.active_key_sha256"
+
+type secretFingerprintQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func checkSecretKeyFingerprint(ctx context.Context, q secretFingerprintQueryer, box *secretBox, required bool) error {
+	var stored string
+	err := q.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, secretKeyFingerprintSetting).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		if required {
+			return errors.New("active secret key fingerprint is not initialized")
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read active secret key fingerprint: %w", err)
+	}
+	if stored != box.fingerprint {
+		return errors.New("active secret key does not match the key published by the database; restart with the current key")
+	}
+	return nil
+}
+
+func writeSecretKeyFingerprint(ctx context.Context, q secretFingerprintQueryer, box *secretBox) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES ($1,$2)
+		ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, secretKeyFingerprintSetting, box.fingerprint)
+	if err != nil {
+		return fmt.Errorf("write active secret key fingerprint: %w", err)
+	}
+	return nil
+}
+
 // InitSecrets loads the key (ARTEX_SECRET_KEY, else keyDir/secret.key, else a new
 // one, refused when encrypted data exists) and encrypts legacy plaintext, under
 // the schema advisory lock so concurrent instances backfill once.
@@ -307,8 +348,14 @@ func (d *DB) InitSecrets(keyDir string) error {
 		if err := checkSecretKey(ctx, conn, box); err != nil {
 			return err
 		}
+		if err := checkSecretKeyFingerprint(ctx, conn, box, false); err != nil {
+			return err
+		}
 		n, err := backfillSecrets(ctx, conn, box)
 		if err != nil {
+			return err
+		}
+		if err := writeSecretKeyFingerprint(ctx, conn, box); err != nil {
 			return err
 		}
 		slog.Info("[secrets] at-rest encryption ready", "backfilled_plaintext_values", n)
@@ -513,6 +560,12 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 		if _, err := tx.ExecContext(ctx, `LOCK TABLE task_credentials IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 			return fmt.Errorf("lock task_credentials: %w", err)
 		}
+		if _, err := tx.ExecContext(ctx, `LOCK TABLE verification_evidence IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+			return fmt.Errorf("lock verification_evidence: %w", err)
+		}
+		if err := checkSecretKeyFingerprint(ctx, tx, oldBox, false); err != nil {
+			return err
+		}
 
 		for _, c := range secretColumns {
 			type rowUpdate struct {
@@ -599,6 +652,9 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 			}
 		}
 
+		if err := writeSecretKeyFingerprint(ctx, tx, newBox); err != nil {
+			return err
+		}
 		if err := tx.Commit(); err != nil {
 			return err
 		}

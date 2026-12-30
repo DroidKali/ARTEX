@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -42,6 +43,16 @@ type Snapshot struct {
 // Fingerprint freezes exactly what a verifier saw. Timestamps and operator
 // names are excluded because they do not change the proposition or evidence.
 func (s Snapshot) Fingerprint() (string, error) {
+	s = canonicalSnapshot(s)
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func canonicalSnapshot(s Snapshot) Snapshot {
 	sort.Slice(s.Claims, func(i, j int) bool { return s.Claims[i].ID < s.Claims[j].ID })
 	for i := range s.Claims {
 		sort.Slice(s.Claims[i].Evidence, func(a, b int) bool {
@@ -60,12 +71,7 @@ func (s Snapshot) Fingerprint() (string, error) {
 			return s.Evidence[i].Checks[a].Validator < s.Evidence[i].Checks[b].Validator
 		})
 	}
-	raw, err := json.Marshal(s)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:]), nil
+	return s
 }
 
 // ClaimFingerprint covers one current claim and only the evidence and checks
@@ -75,6 +81,10 @@ func ClaimFingerprint(s Snapshot, claimID string) (string, error) {
 	var one Snapshot
 	one.FindingID = s.FindingID
 	ids := make(map[string]bool)
+	var checks []Check
+	for _, ev := range s.Evidence {
+		checks = append(checks, ev.Checks...)
+	}
 	for _, c := range s.Claims {
 		if c.ID != claimID {
 			continue
@@ -88,12 +98,43 @@ func ClaimFingerprint(s Snapshot, claimID string) (string, error) {
 	if len(one.Claims) == 0 {
 		return "", errors.New("claim is not present in the snapshot")
 	}
+	expandEvidenceDependencies(ids, checks)
 	for _, ev := range s.Evidence {
 		if ids[ev.ID] {
 			one.Evidence = append(one.Evidence, ev)
 		}
 	}
 	return one.Fingerprint()
+}
+
+// expandEvidenceDependencies adds every input of a deterministic check that
+// touches an already-required artifact. The verifier must reopen the complete
+// input set, not only the artifact linked directly to the claim.
+func expandEvidenceDependencies(wanted map[string]bool, checks []Check) {
+	for {
+		changed := false
+		for _, check := range checks {
+			touchesWanted := false
+			for _, id := range check.EvidenceIDs {
+				if wanted[id] {
+					touchesWanted = true
+					break
+				}
+			}
+			if !touchesWanted {
+				continue
+			}
+			for _, id := range check.EvidenceIDs {
+				if !wanted[id] {
+					wanted[id] = true
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			return
+		}
+	}
 }
 
 type Gate struct {
@@ -145,18 +186,10 @@ func snapshotFacts(s Snapshot) evidenceFacts {
 	return f
 }
 
-func (f evidenceFacts) hasRole(claimID, evidenceID string, role EvidenceRole) bool {
-	for _, got := range f.links[claimID][evidenceID] {
-		if got == role {
-			return true
-		}
-	}
-	return false
-}
-
 func (f evidenceFacts) integrityPassed(evidenceID string) bool {
 	for _, c := range f.checks[evidenceID] {
-		if c.Validator == "file_integrity" && c.Status == "passed" {
+		if c.Validator == ValidatorFileIntegrity && c.Status == CheckPassed &&
+			slices.Contains(c.EvidenceIDs, evidenceID) {
 			return true
 		}
 	}
@@ -165,21 +198,53 @@ func (f evidenceFacts) integrityPassed(evidenceID string) bool {
 
 func (f evidenceFacts) cryptoPassed(evidenceID string) bool {
 	for _, c := range f.checks[evidenceID] {
-		if c.Status != "passed" {
+		if c.Status != CheckPassed {
 			continue
 		}
-		switch c.Validator {
-		case "private_key_matches_certificate", "private_key_matches_authorized_key":
+		definition, ok := validatorRegistry[c.Validator]
+		if !ok || !definition.cryptographic {
+			continue
+		}
+		if !slices.Contains(c.EvidenceIDs, evidenceID) {
+			continue
+		}
+		complete := true
+		for _, inputID := range c.EvidenceIDs {
+			if _, ok := f.evidence[inputID]; !ok || !f.integrityPassed(inputID) {
+				complete = false
+				break
+			}
+		}
+		if complete {
 			return true
 		}
 	}
 	return false
 }
 
+func (f evidenceFacts) evidenceMeetsBasis(ev SnapshotEvidence) bool {
+	if !ev.Kind.AllowsProofBasis(ev.ProofBasis) || !f.integrityPassed(ev.ID) {
+		return false
+	}
+	if ev.ProofBasis == BasisCryptographicCheck {
+		return f.cryptoPassed(ev.ID)
+	}
+	return true
+}
+
 func (f evidenceFacts) hasFailedCheck(claimID string) bool {
+	wanted := make(map[string]bool)
 	for evidenceID := range f.links[claimID] {
+		wanted[evidenceID] = true
+	}
+	var checks []Check
+	for _, byEvidence := range f.checks {
+		checks = append(checks, byEvidence...)
+	}
+	expandEvidenceDependencies(wanted, checks)
+	for evidenceID := range wanted {
 		for _, c := range f.checks[evidenceID] {
-			if c.Status == "failed" {
+			if c.Status == CheckFailed {
 				return true
 			}
 		}
@@ -229,7 +294,6 @@ func EvaluateGate(claim SnapshotClaim, facts evidenceFacts) Gate {
 		if !ok {
 			continue
 		}
-		basisCounts := false
 		hasSupportHere := false
 		for _, role := range roles {
 			switch role {
@@ -244,11 +308,13 @@ func EvaluateGate(claim SnapshotClaim, facts evidenceFacts) Gate {
 							Reason: "contradictory evidence exists but a deterministic check failed",
 						}
 					}
-					return Gate{
-						CanRefute: true,
-						Basis:     ev.ProofBasis,
-						Status:    VerdictRefuted,
-						Reason:    "a linked contradiction passed its integrity check",
+					if facts.evidenceMeetsBasis(ev) {
+						return Gate{
+							CanRefute: true,
+							Basis:     ev.ProofBasis,
+							Status:    VerdictRefuted,
+							Reason:    "a linked contradiction passed its integrity check",
+						}
 					}
 				}
 			}
@@ -256,19 +322,19 @@ func EvaluateGate(claim SnapshotClaim, facts evidenceFacts) Gate {
 		if !hasSupportHere || !facts.integrityPassed(evidenceID) || !basisAllowed(claim.Kind, ev.ProofBasis) {
 			continue
 		}
+		if !ev.Kind.AllowsProofBasis(ev.ProofBasis) {
+			continue
+		}
 		hasSupport = true
 		if ev.ProofBasis == BasisCryptographicCheck {
 			hasCryptoSupport = true
-		}
-		if basisAllowed(claim.Kind, ev.ProofBasis) {
 			// Cryptographic material only reaches the cryptographic tier after
 			// its deterministic pairing/signature check passed.
-			if ev.Kind == EvidenceCryptoMaterial && !facts.cryptoPassed(evidenceID) {
+			if ev.ProofBasis == BasisCryptographicCheck && !facts.cryptoPassed(evidenceID) {
 				continue
 			}
-			basisCounts = true
 		}
-		if basisCounts && basisRank(ev.ProofBasis) > basisRank(basis) {
+		if basisRank(ev.ProofBasis) > basisRank(basis) {
 			basis = ev.ProofBasis
 		}
 	}
@@ -311,7 +377,7 @@ func ApplyAssessment(claim SnapshotClaim, gate Gate, proposed ModelAssessment, a
 		out.ProofBasis = BasisNone
 	}
 	for _, id := range proposed.EvidenceIDs {
-		if allowed[id] && !containsString(out.EvidenceIDs, id) {
+		if allowed[id] && !slices.Contains(out.EvidenceIDs, id) {
 			out.EvidenceIDs = append(out.EvidenceIDs, id)
 		}
 	}
@@ -326,7 +392,11 @@ func ApplyAssessment(claim SnapshotClaim, gate Gate, proposed ModelAssessment, a
 			if out.Verdict == "" || out.Verdict == VerdictConfirmed {
 				out.Verdict = VerdictInconclusive
 			}
-			out.ProofBasis = BasisNone
+			if out.Verdict == VerdictRefuted {
+				out.ProofBasis = gate.Basis
+			} else {
+				out.ProofBasis = BasisNone
+			}
 			out.Rationale = gate.Reason + "; confirmation rejected by the evidence gate"
 			return out
 		}
@@ -350,13 +420,4 @@ func ApplyAssessment(claim SnapshotClaim, gate Gate, proposed ModelAssessment, a
 		out.ProofBasis = gate.Basis
 	}
 	return out
-}
-
-func containsString(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
 }

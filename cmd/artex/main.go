@@ -520,7 +520,7 @@ func runImportVerificationEvidence(packageDir, dataDir, keyDir string) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	result, err := verification.NewStore(pg, vault).ImportPackage(ctx, packageDir, verification.Actor{
+	result, err := verification.NewService(pg, vault, nil).ImportPackage(ctx, packageDir, verification.Actor{
 		Kind: verification.ActorKindLocalCLI,
 		Name: actorName,
 	})

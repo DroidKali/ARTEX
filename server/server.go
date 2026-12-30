@@ -6278,7 +6278,7 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.verification != nil {
-			verificationViews, err = s.verification.Store().FindingsForTask(r.Context(), taskID)
+			verificationViews, err = s.verification.FindingsForTask(r.Context(), taskID)
 			if err != nil {
 				log.Printf("[report] task=%s firmware verification: %v", t.ID, err)
 				writeErr(w, 500, "report unavailable: the firmware verification lookup failed, retry")

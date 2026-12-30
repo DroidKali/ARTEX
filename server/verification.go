@@ -25,7 +25,7 @@ func (s *Server) startVerification(dataDir string) {
 		log.Printf("[verification] disabled: %v", err)
 		return
 	}
-	s.verification = vf.NewService(vf.NewStore(s.m.pg, vault), s.verificationModel)
+	s.verification = vf.NewService(s.m.pg, vault, s.verificationModel)
 	s.verificationErr = nil
 	ctx := s.ctx
 	if ctx == nil {
@@ -113,7 +113,7 @@ func (s *Server) getFindingVerification(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	view, err := service.Store().FindingVerification(r.Context(), id)
+	view, err := service.FindingVerification(r.Context(), id)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -151,10 +151,11 @@ func (s *Server) startFindingVerification(w http.ResponseWriter, r *http.Request
 }
 
 type verificationDecisionRequest struct {
-	ClaimID   string     `json:"claim_id"`
-	RunID     string     `json:"run_id"`
-	Decision  vf.Verdict `json:"decision"`
-	Rationale string     `json:"rationale"`
+	ClaimID    string        `json:"claim_id"`
+	RunID      string        `json:"run_id"`
+	Decision   vf.Verdict    `json:"decision"`
+	ProofBasis vf.ProofBasis `json:"proof_basis"`
+	Rationale  string        `json:"rationale"`
 }
 
 func (s *Server) decideFindingVerification(w http.ResponseWriter, r *http.Request) {
@@ -175,7 +176,10 @@ func (s *Server) decideFindingVerification(w http.ResponseWriter, r *http.Reques
 	if !decodeVerificationBody(w, r, &req) {
 		return
 	}
-	decision, err := service.Decision(r.Context(), findingID, req.ClaimID, req.RunID, req.Decision, req.Rationale, actor)
+	decision, err := service.Decision(r.Context(), findingID, vf.DecisionInput{
+		ClaimID: req.ClaimID, RunID: req.RunID, Decision: req.Decision,
+		ProofBasis: req.ProofBasis, Rationale: req.Rationale, Actor: actor,
+	})
 	switch {
 	case errors.Is(err, vf.ErrNoMachineVerdict):
 		writeErr(w, 409, vf.ErrNoMachineVerdict.Error())
@@ -212,7 +216,9 @@ func (s *Server) reviseFindingVerificationClaim(w http.ResponseWriter, r *http.R
 		return
 	}
 	claimID := r.PathValue("claim_id")
-	claim, err := service.Store().ReviseClaim(r.Context(), findingID, claimID, req.Statement, req.Conditions, actor)
+	claim, err := service.ReviseClaim(r.Context(), findingID, vf.ReviseClaimInput{
+		ClaimID: claimID, Statement: req.Statement, Conditions: req.Conditions, Actor: actor,
+	})
 	if err != nil {
 		status := 500
 		if errors.Is(err, vf.ErrClaimNotFound) {
@@ -246,12 +252,12 @@ func (m verificationLLMModel) CompleteVerification(ctx context.Context, system, 
 	return msg.Text(), m.model, nil
 }
 
-func (s *Server) verificationModel(_ context.Context, findingID int64) (vf.Model, error) {
+func (s *Server) verificationModel(ctx context.Context, findingID int64) (vf.Model, error) {
 	if s.m == nil || s.m.pg == nil {
 		return nil, errors.New("finding store unavailable")
 	}
-	var taskID int64
-	if err := s.m.pg.QueryRow(`SELECT COALESCE(task_id,0) FROM findings WHERE id=$1`, findingID).Scan(&taskID); err != nil {
+	taskID, err := s.m.pg.FindingTaskID(ctx, findingID)
+	if err != nil {
 		return nil, err
 	}
 	if taskID > 0 {

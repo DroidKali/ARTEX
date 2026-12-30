@@ -71,6 +71,10 @@ func (b ProofBasis) ValidVerdict() bool {
 	return b == BasisNone || b.ValidEvidence() || b == BasisIndependentReproduction
 }
 
+func (b ProofBasis) ValidHumanDecision() bool {
+	return b.ValidVerdict()
+}
+
 type EvidenceKind string
 
 const (
@@ -88,6 +92,19 @@ func (k EvidenceKind) Valid() bool {
 	case EvidenceFile, EvidenceStatic, EvidenceCryptoMaterial, EvidenceLabExecution,
 		EvidenceCommandOutput, EvidenceConfiguration, EvidenceControl:
 		return true
+	default:
+		return false
+	}
+}
+
+func (k EvidenceKind) AllowsProofBasis(b ProofBasis) bool {
+	switch k {
+	case EvidenceFile, EvidenceStatic, EvidenceConfiguration:
+		return b == BasisStaticAnalysis
+	case EvidenceCryptoMaterial:
+		return b == BasisCryptographicCheck
+	case EvidenceLabExecution, EvidenceCommandOutput, EvidenceControl:
+		return b == BasisLabExecution
 	default:
 		return false
 	}
@@ -125,20 +142,26 @@ const (
 	RunFailed    RunStatus = "failed"
 )
 
-type Actor struct {
-	Kind   string `json:"kind"`
-	Name   string `json:"name"`
-	UserID *int64 `json:"user_id,omitempty"`
-}
+type ActorKind string
 
 const (
-	ActorKindOperator = "operator"
-	ActorKindLocalCLI = "local_cli"
+	ActorKindOperator ActorKind = "operator"
+	ActorKindLocalCLI ActorKind = "local_cli"
 )
 
+func (k ActorKind) Valid() bool {
+	return k == ActorKindOperator || k == ActorKindLocalCLI
+}
+
+type Actor struct {
+	Kind   ActorKind `json:"kind"`
+	Name   string    `json:"name"`
+	UserID *int64    `json:"user_id,omitempty"`
+}
+
 func (a Actor) Validate() error {
-	if strings.TrimSpace(a.Kind) == "" {
-		return errors.New("actor kind is required")
+	if !a.Kind.Valid() {
+		return fmt.Errorf("invalid actor kind %q", a.Kind)
 	}
 	if strings.TrimSpace(a.Name) == "" {
 		return errors.New("actor name is required")
@@ -159,13 +182,29 @@ type Claim struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
+type Validator string
+
+const (
+	ValidatorFileIntegrity         Validator = "file_integrity"
+	ValidatorPrivateKeyCertificate Validator = "private_key_matches_certificate"
+	ValidatorPrivateKeyAuthorized  Validator = "private_key_matches_authorized_key"
+)
+
+type CheckStatus string
+
+const (
+	CheckPassed  CheckStatus = "passed"
+	CheckFailed  CheckStatus = "failed"
+	CheckSkipped CheckStatus = "skipped"
+)
+
 type Check struct {
-	ID          string    `json:"id"`
-	EvidenceIDs []string  `json:"evidence_ids"`
-	Validator   string    `json:"validator"`
-	Status      string    `json:"status"`
-	Summary     string    `json:"summary"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID          string      `json:"id"`
+	EvidenceIDs []string    `json:"evidence_ids"`
+	Validator   Validator   `json:"validator"`
+	Status      CheckStatus `json:"status"`
+	Summary     string      `json:"summary"`
+	CreatedAt   time.Time   `json:"created_at"`
 }
 
 type Evidence struct {
@@ -202,21 +241,60 @@ type MachineVerdict struct {
 }
 
 type HumanDecision struct {
-	ID        string    `json:"id"`
-	ClaimID   string    `json:"claim_id"`
-	RunID     string    `json:"run_id"`
-	Decision  Verdict   `json:"decision"`
-	Rationale string    `json:"rationale"`
-	Actor     Actor     `json:"actor"`
-	CreatedAt time.Time `json:"created_at"`
+	ID         string     `json:"id"`
+	ClaimID    string     `json:"claim_id"`
+	RunID      string     `json:"run_id"`
+	Decision   Verdict    `json:"decision"`
+	ProofBasis ProofBasis `json:"proof_basis"`
+	Rationale  string     `json:"rationale"`
+	Actor      Actor      `json:"actor"`
+	CreatedAt  time.Time  `json:"created_at"`
+}
+
+type DecisionSummary struct {
+	Verdict    Verdict    `json:"verdict"`
+	ProofBasis ProofBasis `json:"proof_basis"`
+}
+
+type DecisionInput struct {
+	ClaimID    string
+	RunID      string
+	Decision   Verdict
+	ProofBasis ProofBasis
+	Rationale  string
+	Actor      Actor
+}
+
+type ReviseClaimInput struct {
+	ClaimID    string
+	Statement  string
+	Conditions string
+	Actor      Actor
 }
 
 type ClaimView struct {
 	Claim
-	Evidence       []EvidenceLink  `json:"evidence"`
-	MachineVerdict *MachineVerdict `json:"machine_verdict,omitempty"`
-	HumanDecision  *HumanDecision  `json:"human_decision,omitempty"`
-	Stale          bool            `json:"stale"`
+	Evidence       []EvidenceLink   `json:"evidence"`
+	MachineVerdict *MachineVerdict  `json:"machine_verdict,omitempty"`
+	HumanDecision  *HumanDecision   `json:"human_decision,omitempty"`
+	Effective      *DecisionSummary `json:"effective_decision,omitempty"`
+	Stale          bool             `json:"stale"`
+}
+
+func (c ClaimView) EffectiveDecision() *DecisionSummary {
+	if c.HumanDecision != nil {
+		return &DecisionSummary{
+			Verdict:    c.HumanDecision.Decision,
+			ProofBasis: c.HumanDecision.ProofBasis,
+		}
+	}
+	if c.MachineVerdict != nil {
+		return &DecisionSummary{
+			Verdict:    c.MachineVerdict.Verdict,
+			ProofBasis: c.MachineVerdict.ProofBasis,
+		}
+	}
+	return nil
 }
 
 type Run struct {

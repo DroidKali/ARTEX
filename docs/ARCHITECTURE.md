@@ -106,7 +106,8 @@ Repeat the prebuild and validity check before restarting.
 | --- | --- | --- |
 | `cmd/artex` | Process entry point | Flags (`-addr`, `-data`, `-proxy`), startup config snapshot, signal handling, graceful drain |
 | `config` | Resolve config file + env | `Path`, `Load`, `PostgresDSN`, `SkillDir`, `KeyDir`, `Redact`. Env wins over file |
-| `db` | All persistence | `DB`, `Manager`-independent stores; AES-256-GCM secret columns in `secrets.go` |
+| `db` | Core persistence | `DB`, `Manager`-independent stores; AES-256-GCM secret columns in `secrets.go` |
+| `verification` | Firmware claim verification vertical slice | Versioned claims, deterministic gates, isolated PostgreSQL store, encrypted artifact vault |
 | `agent` | LLM roles and tools | `goals`, `planner`, `worker`, `mainagent`, `retester`; `ToolSet` in `tools.go`; tool catalog in `toolcatalog.go` |
 | `server` | HTTP API + orchestration | `net/http` mux (~270 routes), `Manager`, `Engine`, JWT auth, SSE broadcaster |
 | `traffic` | Recording proxy | MITM proxy built on `go-mitmproxy`, replay, rewrite rules, body archive |
@@ -120,6 +121,15 @@ Repeat the prebuild and validity check before restarting.
 | `report` | Deliverables | Markdown, CSV and JSON rendering of findings |
 | `sidequestion` | Operator Q&A | Asks a human mid-run and suspends intent until answered |
 | `skills/` | Skill definitions | One `SKILL.md` per subdirectory, loaded from `SkillDir()` |
+
+Firmware verification keeps its tables, snapshot logic and encrypted artifact
+lifecycle in one vertical slice because a claim, its evidence graph and its
+wrapped per-artifact keys are committed as one unit. Other packages cross the
+slice through `verification.Service` rather than using its tables or exposing
+its store. Database-wide master-key rotation remains a deliberate exception:
+`db` owns the cross-process lock and re-wrapping transaction, and calls
+verification-specific row hooks so an evidence import cannot commit a data key
+sealed by the retired master key.
 
 The frontend lives in `web/` (Next.js 16, React 19) and is embedded into the Go
 binary via `server/webui_embed.go` when built with `-tags embedui`.

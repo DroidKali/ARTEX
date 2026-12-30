@@ -66,7 +66,7 @@ func newVerificationAPIHarness(t *testing.T) *verificationAPIHarness {
 	})
 	s := &Server{
 		m:            &Manager{pg: pg},
-		verification: vf.NewService(store, nil),
+		verification: vf.NewService(pg, vault, nil),
 	}
 	return &verificationAPIHarness{
 		server: s, store: store, db: pg, taskID: task.ID, findingID: findingID,
@@ -102,7 +102,7 @@ func (h *verificationAPIHarness) importClaim(t *testing.T, findingID int64) stri
 	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	result, err := h.store.ImportPackage(context.Background(), dir, vf.Actor{Kind: "operator-cli", Name: "test-import"})
+	result, err := h.store.ImportPackage(context.Background(), dir, vf.Actor{Kind: vf.ActorKindLocalCLI, Name: "test-import"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,12 +228,12 @@ func TestFindingVerificationWorkflowPG(t *testing.T) {
 	}
 
 	rec = verificationCall(h.server.decideFindingVerification, http.MethodPost, h.findingID, nil,
-		fmt.Sprintf(`{"claim_id":%q,"run_id":%q,"decision":"confirmed","rationale":"operator review"}`, claimID, run.ID))
+		fmt.Sprintf(`{"claim_id":%q,"run_id":%q,"decision":"confirmed","proof_basis":"none","rationale":"operator review"}`, claimID, run.ID))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("decision without an operator = %d %s, want 401", rec.Code, rec.Body)
 	}
 	rec = verificationCall(h.server.decideFindingVerification, http.MethodPost, h.findingID, &h.principal,
-		fmt.Sprintf(`{"claim_id":%q,"run_id":%q,"decision":"confirmed","rationale":" "}`, claimID, run.ID))
+		fmt.Sprintf(`{"claim_id":%q,"run_id":%q,"decision":"confirmed","proof_basis":"none","rationale":" "}`, claimID, run.ID))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("decision without rationale = %d %s, want 400", rec.Code, rec.Body)
 	}
@@ -244,14 +244,21 @@ func TestFindingVerificationWorkflowPG(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec = verificationCall(h.server.decideFindingVerification, http.MethodPost, otherFinding, &h.principal,
-		fmt.Sprintf(`{"claim_id":%q,"run_id":%q,"decision":"confirmed","rationale":"cross-finding attempt"}`, claimID, run.ID))
+		fmt.Sprintf(`{"claim_id":%q,"run_id":%q,"decision":"confirmed","proof_basis":"none","rationale":"cross-finding attempt"}`, claimID, run.ID))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("cross-finding decision = %d %s, want 409", rec.Code, rec.Body)
 	}
 	rec = verificationCall(h.server.decideFindingVerification, http.MethodPost, h.findingID, &h.principal,
-		fmt.Sprintf(`{"claim_id":%q,"run_id":%q,"decision":"confirmed","rationale":"operator reviewed the blocked claim"}`, claimID, run.ID))
+		fmt.Sprintf(`{"claim_id":%q,"run_id":%q,"decision":"confirmed","proof_basis":"independent_reproduction","rationale":"operator reviewed the blocked claim"}`, claimID, run.ID))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("valid decision = %d %s, want 201", rec.Code, rec.Body)
+	}
+	var recorded vf.HumanDecision
+	if err := json.Unmarshal(rec.Body.Bytes(), &recorded); err != nil {
+		t.Fatal(err)
+	}
+	if recorded.ProofBasis != vf.BasisIndependentReproduction {
+		t.Fatalf("operator proof basis = %q, want independent_reproduction", recorded.ProofBasis)
 	}
 
 	req := httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(`{"statement":"a packet can overwrite the saved return address","conditions":"reachable parser input"}`))
@@ -282,7 +289,7 @@ func TestFindingVerificationWorkflowPG(t *testing.T) {
 		t.Fatalf("revised claim inherited an old verdict: %#v", view.Claims)
 	}
 	rec = verificationCall(h.server.decideFindingVerification, http.MethodPost, h.findingID, &h.principal,
-		fmt.Sprintf(`{"claim_id":%q,"run_id":%q,"decision":"confirmed","rationale":"stale decision"}`, claimID, run.ID))
+		fmt.Sprintf(`{"claim_id":%q,"run_id":%q,"decision":"confirmed","proof_basis":"none","rationale":"stale decision"}`, claimID, run.ID))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("decision on superseded claim = %d %s, want 409", rec.Code, rec.Body)
 	}

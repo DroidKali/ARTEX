@@ -1,6 +1,9 @@
 package verification
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestPolicyDoesNotTurnStackWriteIntoCommandExecution(t *testing.T) {
 	t.Parallel()
@@ -10,8 +13,8 @@ func TestPolicyDoesNotTurnStackWriteIntoCommandExecution(t *testing.T) {
 		Evidence:  []EvidenceLink{{EvidenceID: "static-disasm", Role: RoleSupports}},
 	}
 	snap := Snapshot{FindingID: 1, Claims: []SnapshotClaim{claim}, Evidence: []SnapshotEvidence{{
-		ID: "static-disasm", ProofBasis: BasisStaticAnalysis,
-		Checks: []Check{{ID: "integrity", Validator: "file_integrity", Status: "passed"}},
+		ID: "static-disasm", Kind: EvidenceStatic, ProofBasis: BasisStaticAnalysis,
+		Checks: []Check{{ID: "integrity", EvidenceIDs: []string{"static-disasm"}, Validator: "file_integrity", Status: "passed"}},
 	}}}
 	gate := EvaluateGate(claim, snapshotFacts(snap))
 	if gate.CanConfirm {
@@ -37,8 +40,8 @@ func TestPolicyAcceptsLabEvidenceButNeverIndependentReproduction(t *testing.T) {
 		Evidence:  []EvidenceLink{{EvidenceID: "lab", Role: RoleSupports}},
 	}
 	snap := Snapshot{FindingID: 1, Claims: []SnapshotClaim{claim}, Evidence: []SnapshotEvidence{{
-		ID: "lab", ProofBasis: BasisLabExecution,
-		Checks: []Check{{ID: "integrity", Validator: "file_integrity", Status: "passed"}},
+		ID: "lab", Kind: EvidenceLabExecution, ProofBasis: BasisLabExecution,
+		Checks: []Check{{ID: "integrity", EvidenceIDs: []string{"lab"}, Validator: "file_integrity", Status: "passed"}},
 	}}}
 	gate := EvaluateGate(claim, snapshotFacts(snap))
 	if !gate.CanConfirm || gate.Basis != BasisLabExecution {
@@ -64,8 +67,8 @@ func TestPolicyAllowsIntegrityCheckedContradictionToRefute(t *testing.T) {
 		Evidence:  []EvidenceLink{{EvidenceID: "control", Role: RoleContradict}},
 	}
 	snap := Snapshot{FindingID: 1, Claims: []SnapshotClaim{claim}, Evidence: []SnapshotEvidence{{
-		ID: "control", ProofBasis: BasisLabExecution,
-		Checks: []Check{{ID: "integrity", Validator: "file_integrity", Status: "passed"}},
+		ID: "control", Kind: EvidenceControl, ProofBasis: BasisLabExecution,
+		Checks: []Check{{ID: "integrity", EvidenceIDs: []string{"control"}, Validator: "file_integrity", Status: "passed"}},
 	}}}
 	gate := EvaluateGate(claim, snapshotFacts(snap))
 	if !gate.CanRefute {
@@ -89,8 +92,8 @@ func TestPolicyRequiresContradictoryEvidenceToRefute(t *testing.T) {
 		Evidence:  []EvidenceLink{{EvidenceID: "static", Role: RoleSupports}},
 	}
 	snap := Snapshot{FindingID: 1, Claims: []SnapshotClaim{claim}, Evidence: []SnapshotEvidence{{
-		ID: "static", ProofBasis: BasisStaticAnalysis,
-		Checks: []Check{{ID: "integrity", Validator: "file_integrity", Status: "passed"}},
+		ID: "static", Kind: EvidenceStatic, ProofBasis: BasisStaticAnalysis,
+		Checks: []Check{{ID: "integrity", EvidenceIDs: []string{"static"}, Validator: "file_integrity", Status: "passed"}},
 	}}}
 	gate := EvaluateGate(claim, snapshotFacts(snap))
 	got := ApplyAssessment(claim, gate, ModelAssessment{
@@ -115,7 +118,7 @@ func TestPolicyDoesNotRefuteWhenARelevantCheckFailed(t *testing.T) {
 	snap := Snapshot{FindingID: 1, Claims: []SnapshotClaim{claim}, Evidence: []SnapshotEvidence{{
 		ID: "control", Kind: EvidenceCryptoMaterial, ProofBasis: BasisCryptographicCheck,
 		Checks: []Check{
-			{ID: "integrity", Validator: "file_integrity", Status: "passed"},
+			{ID: "integrity", EvidenceIDs: []string{"control"}, Validator: "file_integrity", Status: "passed"},
 			{ID: "pair", Validator: "private_key_matches_certificate", Status: "failed"},
 		},
 	}}}
@@ -140,8 +143,8 @@ func TestPolicyCannotUpgradeInconclusiveProofBasis(t *testing.T) {
 		Evidence:  []EvidenceLink{{EvidenceID: "static", Role: RoleSupports}},
 	}
 	snap := Snapshot{FindingID: 1, Claims: []SnapshotClaim{claim}, Evidence: []SnapshotEvidence{{
-		ID: "static", ProofBasis: BasisStaticAnalysis,
-		Checks: []Check{{ID: "integrity", Validator: "file_integrity", Status: "passed"}},
+		ID: "static", Kind: EvidenceStatic, ProofBasis: BasisStaticAnalysis,
+		Checks: []Check{{ID: "integrity", EvidenceIDs: []string{"static"}, Validator: "file_integrity", Status: "passed"}},
 	}}}
 	gate := EvaluateGate(claim, snapshotFacts(snap))
 	got := ApplyAssessment(claim, gate, ModelAssessment{
@@ -163,13 +166,183 @@ func TestPolicyRequiresPassingCryptoCheck(t *testing.T) {
 	snap := Snapshot{FindingID: 1, Claims: []SnapshotClaim{claim}, Evidence: []SnapshotEvidence{{
 		ID: "ca-key", Kind: EvidenceCryptoMaterial, ProofBasis: BasisCryptographicCheck,
 		Checks: []Check{
-			{ID: "integrity", Validator: "file_integrity", Status: "passed"},
+			{ID: "integrity", EvidenceIDs: []string{"ca-key"}, Validator: "file_integrity", Status: "passed"},
 			{ID: "pair", Validator: "private_key_matches_certificate", Status: "failed"},
 		},
 	}}}
 	gate := EvaluateGate(claim, snapshotFacts(snap))
 	if gate.CanConfirm {
 		t.Fatalf("failed crypto check passed the gate: %+v", gate)
+	}
+}
+
+func TestPolicyIncludesTransitiveDependenciesWhenCheckingFailures(t *testing.T) {
+	t.Parallel()
+	claim := SnapshotClaim{
+		ID: "claim-key", Kind: ClaimDefectExists,
+		Statement: "the private key controls the certificate",
+		Evidence:  []EvidenceLink{{EvidenceID: "key", Role: RoleSupports}},
+	}
+	pair := Check{
+		ID: "pair", EvidenceIDs: []string{"key", "certificate"},
+		Validator: "private_key_matches_certificate", Status: "passed",
+	}
+	snap := Snapshot{FindingID: 1, Claims: []SnapshotClaim{claim}, Evidence: []SnapshotEvidence{
+		{
+			ID: "key", Kind: EvidenceCryptoMaterial, ProofBasis: BasisCryptographicCheck,
+			Checks: []Check{
+				{ID: "key-integrity", EvidenceIDs: []string{"key"}, Validator: "file_integrity", Status: "passed"},
+				pair,
+			},
+		},
+		{
+			ID: "certificate", Kind: EvidenceCryptoMaterial, ProofBasis: BasisCryptographicCheck,
+			Checks: []Check{
+				{ID: "certificate-integrity", EvidenceIDs: []string{"certificate"}, Validator: "file_integrity", Status: "passed"},
+				pair,
+				{
+					ID: "other-chain", EvidenceIDs: []string{"certificate", "unrelated"},
+					Validator: "private_key_matches_certificate", Status: "failed",
+				},
+			},
+		},
+	}}
+	gate := EvaluateGate(claim, snapshotFacts(snap))
+	if gate.CanConfirm {
+		t.Fatalf("failed transitive check cleared the gate: %+v", gate)
+	}
+}
+
+func TestPolicyRejectsProofBasisThatDoesNotMatchEvidenceKind(t *testing.T) {
+	t.Parallel()
+	claim := SnapshotClaim{
+		ID: "claim-impact", Kind: ClaimDemonstratedImpact,
+		Statement: "the static artifact demonstrates command execution",
+		Evidence:  []EvidenceLink{{EvidenceID: "static", Role: RoleSupports}},
+	}
+	snap := Snapshot{FindingID: 1, Claims: []SnapshotClaim{claim}, Evidence: []SnapshotEvidence{{
+		ID: "static", Kind: EvidenceStatic, ProofBasis: BasisLabExecution,
+		Checks: []Check{{ID: "integrity", EvidenceIDs: []string{"static"}, Validator: "file_integrity", Status: "passed"}},
+	}}}
+	gate := EvaluateGate(claim, snapshotFacts(snap))
+	if gate.CanConfirm || gate.Basis != BasisNone {
+		t.Fatalf("mismatched evidence cleared the gate: %+v", gate)
+	}
+}
+
+func TestPolicyRequiresCryptoCheckForCryptographicProofBasis(t *testing.T) {
+	t.Parallel()
+	claim := SnapshotClaim{
+		ID: "claim-key", Kind: ClaimDefectExists,
+		Statement: "the file controls the trusted CA",
+		Evidence:  []EvidenceLink{{EvidenceID: "file", Role: RoleSupports}},
+	}
+	snap := Snapshot{FindingID: 1, Claims: []SnapshotClaim{claim}, Evidence: []SnapshotEvidence{{
+		ID: "file", Kind: EvidenceFile, ProofBasis: BasisCryptographicCheck,
+		Checks: []Check{{ID: "integrity", EvidenceIDs: []string{"file"}, Validator: "file_integrity", Status: "passed"}},
+	}}}
+	gate := EvaluateGate(claim, snapshotFacts(snap))
+	if gate.CanConfirm {
+		t.Fatalf("generic file integrity satisfied cryptographic_check: %+v", gate)
+	}
+}
+
+func TestPolicyCryptoCheckRequiresEveryInputToRemainAuthenticated(t *testing.T) {
+	t.Parallel()
+	claim := SnapshotClaim{
+		ID: "claim-key", Kind: ClaimDefectExists,
+		Statement: "the private key matches the certificate",
+		Evidence:  []EvidenceLink{{EvidenceID: "key", Role: RoleSupports}},
+	}
+	pair := Check{
+		ID: "pair", EvidenceIDs: []string{"key", "certificate"},
+		Validator: "private_key_matches_certificate", Status: "passed",
+	}
+	snap := Snapshot{FindingID: 1, Claims: []SnapshotClaim{claim}, Evidence: []SnapshotEvidence{
+		{
+			ID: "key", Kind: EvidenceCryptoMaterial, ProofBasis: BasisCryptographicCheck,
+			Checks: []Check{
+				{ID: "key-integrity", EvidenceIDs: []string{"key"}, Validator: "file_integrity", Status: "passed"},
+				pair,
+			},
+		},
+		{
+			ID: "certificate", Kind: EvidenceCryptoMaterial, ProofBasis: BasisCryptographicCheck,
+			Checks: []Check{pair},
+		},
+	}}
+	gate := EvaluateGate(claim, snapshotFacts(snap))
+	if gate.CanConfirm {
+		t.Fatalf("crypto check passed without an authenticated certificate: %+v", gate)
+	}
+}
+
+func TestClaimFingerprintIncludesTransitiveCheckDependencies(t *testing.T) {
+	t.Parallel()
+	claim := SnapshotClaim{
+		ID: "claim-key", Kind: ClaimDefectExists, Statement: "key matches trusted chain",
+		Evidence: []EvidenceLink{{EvidenceID: "key", Role: RoleSupports}},
+	}
+	snap := Snapshot{FindingID: 1, Claims: []SnapshotClaim{claim}, Evidence: []SnapshotEvidence{
+		{ID: "key"},
+		{ID: "certificate"},
+		{ID: "chain"},
+	}}
+	checks := []Check{
+		{ID: "pair", EvidenceIDs: []string{"key", "certificate"}},
+		{ID: "chain", EvidenceIDs: []string{"certificate", "chain"}},
+	}
+	for i := range snap.Evidence {
+		snap.Evidence[i].Checks = checks
+	}
+	before, err := ClaimFingerprint(snap, claim.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap.Evidence[2].SHA256 = strings.Repeat("a", 64)
+	after, err := ClaimFingerprint(snap, claim.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before == after {
+		t.Fatal("transitive check dependency did not affect the claim fingerprint")
+	}
+}
+
+func TestRejectedConfirmationPreservesRefutationBasis(t *testing.T) {
+	t.Parallel()
+	claim := SnapshotClaim{
+		ID: "claim", Kind: ClaimDemonstratedImpact, Statement: "the impact occurs",
+		Evidence: []EvidenceLink{{EvidenceID: "control", Role: RoleContradict}},
+	}
+	gate := Gate{
+		CanRefute: true, Basis: BasisLabExecution, Status: VerdictRefuted,
+		Reason: "a linked contradiction passed its integrity check",
+	}
+	got := ApplyAssessment(claim, gate, ModelAssessment{
+		ClaimID: claim.ID, Verdict: VerdictConfirmed, ProofBasis: BasisLabExecution,
+		Rationale: "the model reached the opposite conclusion",
+	}, map[string]bool{"control": true})
+	if got.Verdict != VerdictRefuted || got.ProofBasis != BasisLabExecution {
+		t.Fatalf("assessment = %+v", got)
+	}
+}
+
+func TestReviewPromptFramesUntrustedDataWithPerCallNonce(t *testing.T) {
+	t.Parallel()
+	input := ReviewInput{Snapshot: Snapshot{FindingID: 1}}
+	system, prompt, err := buildReviewPrompt(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := strings.Index(prompt, "<untrusted-")
+	end := strings.Index(prompt, "</untrusted-")
+	if start < 0 || end <= start {
+		t.Fatalf("prompt has no untrusted-data markers: %q", prompt)
+	}
+	nonce := prompt[start : start+len("<untrusted-")+32]
+	if !strings.Contains(system, nonce) {
+		t.Fatalf("system prompt does not bind marker %q", nonce)
 	}
 }
 

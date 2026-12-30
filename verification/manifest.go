@@ -1,18 +1,16 @@
 package verification
 
 import (
-	"bytes"
 	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
@@ -60,18 +58,15 @@ type ImportLink struct {
 }
 
 type ImportCheck struct {
-	Type   string            `json:"type"`
+	Type   Validator         `json:"type"`
 	Inputs map[string]string `json:"inputs"`
 }
 
 type loadedEvidence struct {
-	entry ImportEvidence
 	plain []byte
-	sha   string
 }
 
 type importPlan struct {
-	manifest ImportPackage
 	evidence map[string]loadedEvidence
 }
 
@@ -88,14 +83,9 @@ func LoadPackage(dir string) (*ImportPackage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read manifest.json: %w", err)
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
 	var p ImportPackage
-	if err := dec.Decode(&p); err != nil {
+	if err := decodeStrictJSON(raw, &p); err != nil {
 		return nil, fmt.Errorf("decode manifest.json: %w", err)
-	}
-	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return nil, errors.New("manifest.json contains trailing data")
 	}
 	if err := validatePackageShape(&p); err != nil {
 		return nil, err
@@ -144,6 +134,9 @@ func validatePackageShape(p *ImportPackage) error {
 		if !e.ProofBasis.ValidEvidence() {
 			return fmt.Errorf("evidence %q has invalid proof_basis %q", e.Key, e.ProofBasis)
 		}
+		if !e.Kind.AllowsProofBasis(e.ProofBasis) {
+			return fmt.Errorf("evidence %q kind %q cannot have proof_basis %q", e.Key, e.Kind, e.ProofBasis)
+		}
 		if !e.Sensitivity.Valid() {
 			return fmt.Errorf("evidence %q has invalid sensitivity %q", e.Key, e.Sensitivity)
 		}
@@ -172,8 +165,8 @@ func validatePackageShape(p *ImportPackage) error {
 		seenLinks[key] = true
 	}
 	for _, c := range p.Checks {
-		if !supportedCheck(c.Type) {
-			return fmt.Errorf("unsupported verification check %q", c.Type)
+		if err := validateCheck(c); err != nil {
+			return err
 		}
 		for _, key := range c.Inputs {
 			if !evidence[key] {
@@ -211,7 +204,7 @@ func safePackagePath(name string) (string, error) {
 }
 
 func loadPackage(dir string, p *ImportPackage) (*importPlan, error) {
-	plan := &importPlan{manifest: *p, evidence: make(map[string]loadedEvidence, len(p.Evidence))}
+	plan := &importPlan{evidence: make(map[string]loadedEvidence, len(p.Evidence))}
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve evidence package root: %w", err)
@@ -248,92 +241,17 @@ func loadPackage(dir string, p *ImportPackage) (*importPlan, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read evidence %q: %w", e.Key, err)
 		}
-		sum := sha256.Sum256(plain)
-		plan.evidence[e.Key] = loadedEvidence{entry: e, plain: plain, sha: hex.EncodeToString(sum[:])}
+		plan.evidence[e.Key] = loadedEvidence{plain: plain}
 	}
 	return plan, nil
 }
 
-func supportedCheck(name string) bool {
-	switch name {
-	case "private_key_matches_certificate", "private_key_matches_authorized_key":
-		return true
-	default:
-		return false
-	}
-}
-
-type checkResult struct {
-	Validator string
-	InputKeys []string
-	Status    string
-	Summary   string
-}
-
-func evaluateCheck(check ImportCheck, evidence map[string]loadedEvidence) checkResult {
-	out := checkResult{Validator: check.Type, InputKeys: mapKeys(check.Inputs), Status: "failed"}
-	switch check.Type {
-	case "private_key_matches_certificate":
-		key, cert, ok := checkInputPair(check, evidence, "private_key", "certificate")
-		if !ok {
-			out.Summary = "required private key or certificate input is missing"
-			return out
-		}
-		certKey, certFP, err := certificateKeyFingerprint(cert)
-		if err != nil {
-			out.Summary = "certificate could not be parsed"
-			return out
-		}
-		keyFP, err := privateKeyFingerprint(key)
-		if err != nil {
-			out.Summary = "private key could not be parsed"
-			return out
-		}
-		if bytes.Equal(certKey, keyFP.pkix) {
-			out.Status = "passed"
-			out.Summary = "private key matches certificate " + certFP
-		} else {
-			out.Summary = "private key does not match certificate " + certFP
-		}
-	case "private_key_matches_authorized_key":
-		key, authorized, ok := checkInputPair(check, evidence, "private_key", "authorized_key")
-		if !ok {
-			out.Summary = "required private key or authorized key input is missing"
-			return out
-		}
-		derived, err := privateKeyFingerprint(key)
-		if err != nil {
-			out.Summary = "private key could not be parsed"
-			return out
-		}
-		matched := false
-		for len(bytes.TrimSpace(authorized)) > 0 {
-			pub, _, _, rest, err := ssh.ParseAuthorizedKey(authorized)
-			if err != nil {
-				break
-			}
-			if bytes.Equal(derived.ssh, pub.Marshal()) {
-				matched = true
-				break
-			}
-			authorized = rest
-		}
-		if matched {
-			out.Status = "passed"
-			out.Summary = "private key matches authorized key " + derived.friendly
-		} else {
-			out.Summary = "private key does not match any authorized key"
-		}
-	}
-	return out
-}
-
-func mapKeys(m map[string]string) []string {
+func evidenceKeys(m map[string]string) []string {
 	out := make([]string, 0, len(m))
 	for _, v := range m {
 		out = append(out, v)
 	}
-	// The caller sorts check inputs again before persisting.
+	sort.Strings(out)
 	return out
 }
 

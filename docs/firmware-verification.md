@@ -33,15 +33,23 @@ check. Cryptographic checks can additionally prove that a private key matches a
 certificate or an authorized SSH key, but the check result never returns the
 private material.
 
+Evidence `kind` and `proof_basis` must agree: `file_snapshot`,
+`static_analysis`, and `configuration` use `static_analysis`;
+`cryptographic_material` uses `cryptographic_check`; and `lab_execution`,
+`command_output`, and `control` use `lab_execution`. Import rejects any other
+combination, so a static file cannot relabel itself as laboratory execution.
+
 The verifier is a single-shot model call with no shell, MCP, target, or
 evidence-write tools. It sees a frozen snapshot and proposes an assessment for
 every current claim. Deterministic rules run after the model and cannot be
 overridden by it.
 
 Before each run calls the model, ARTEX opens and authenticates every artifact
-referenced by the frozen snapshot and compares its decrypted SHA-256 with the
-saved metadata. Missing or changed files fail the run rather than reusing an
-old integrity result.
+referenced by the frozen snapshot, including every input to a deterministic
+check, and compares each decrypted SHA-256 with the saved metadata. Missing or
+changed files fail the run rather than reusing an old integrity result. The
+complete snapshot is framed with per-call random markers so evidence text is
+presented to the model as untrusted data.
 
 Each claim receives one verdict:
 
@@ -72,6 +80,10 @@ Starting verification freezes the current claims, evidence metadata, checks,
 and artifact hashes into a run snapshot. The database stores hashes of the
 whole snapshot and each claim.
 
+The Finding detail page and generated report retain recent verification runs
+with their status and failure reason, so a failed attempt is not mistaken for
+an unverified claim.
+
 Revising a claim creates a new version rather than editing history. Evidence
 links are copied to the new version, but machine and human conclusions are not:
 the revised proposition must be assessed again. Old verdicts remain in the
@@ -79,6 +91,8 @@ database as history. A run can also become stale if the current claim
 fingerprint no longer matches the snapshot.
 
 Only one queued or running verification run may exist per finding.
+Across server processes, only the holder of the database worker lease may
+recover interrupted runs or claim queued work.
 
 ## Operator decisions
 
@@ -88,10 +102,12 @@ there are no such worker tools, and the HTTP mutation routes require a user
 session that cannot be supplied by a spoofed proxy header.
 
 An operator may override a machine verdict only for the matching Finding,
-Claim, and latest run. The rationale is mandatory. A later machine verdict
-supersedes the earlier override for display while keeping it in history.
-Overriding does not erase the machine verdict: the API, UI, and report retain
-both records.
+Claim, and latest run. The rationale and the override's own Proof Basis are
+mandatory. A later machine verdict supersedes the earlier override for display
+while keeping it in history. Overriding does not erase the machine verdict: the
+API, UI, and report retain both records and their separate Proof Bases.
+Because the operator's basis is an explicit human attestation rather than an
+automated verifier result, it may also record `independent_reproduction`.
 
 Claim revision uses the same operator boundary. A superseded claim cannot be
 revised or used for another override.
@@ -191,7 +207,10 @@ and verdicts. Artifact bytes remain outside PostgreSQL in the server's
 Each artifact is encrypted with AES-256-GCM under its own random 32-byte data
 key. The data key is wrapped with the ARTEX master key before it is stored in
 PostgreSQL. Normal secret rotation re-wraps these data keys, so artifact bytes
-do not need to be rewritten.
+do not need to be rewritten. Evidence imports hold the same PostgreSQL
+serialization as rotation and reject a process that is still using a retired
+master key, so an import cannot commit a key wrapped under the previous key
+after rotation completes.
 
 The API returns metadata, hashes, descriptions, and check summaries only. It
 does not return artifact contents.

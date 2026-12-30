@@ -27,6 +27,7 @@ var (
 
 type Store struct {
 	db    *sql.DB
+	pg    *db.DB
 	vault *Vault
 }
 
@@ -34,7 +35,7 @@ func NewStore(database *db.DB, vault *Vault) *Store {
 	if database == nil {
 		return &Store{vault: vault}
 	}
-	return &Store{db: database.DB, vault: vault}
+	return &Store{db: database.DB, pg: database, vault: vault}
 }
 
 type ImportResult struct {
@@ -49,6 +50,21 @@ type queryer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
+type actorColumns struct {
+	Kind   ActorKind
+	Name   string
+	UserID sql.NullInt64
+}
+
+func (c actorColumns) actor() Actor {
+	actor := Actor{Kind: c.Kind, Name: c.Name}
+	if c.UserID.Valid {
+		id := c.UserID.Int64
+		actor.UserID = &id
+	}
+	return actor
+}
+
 func (s *Store) ImportPackage(ctx context.Context, dir string, actor Actor) (*ImportResult, error) {
 	if s.db == nil || s.vault == nil {
 		return nil, errors.New("verification store is not configured")
@@ -60,8 +76,7 @@ func (s *Store) ImportPackage(ctx context.Context, dir string, actor Actor) (*Im
 	if err != nil {
 		return nil, err
 	}
-	var ownerTask int64
-	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(task_id,0) FROM findings WHERE id=$1`, pkg.FindingID).Scan(&ownerTask)
+	ownerTask, err := s.pg.FindingTaskID(ctx, pkg.FindingID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrFindingNotFound
 	}
@@ -79,8 +94,9 @@ func (s *Store) ImportPackage(ctx context.Context, dir string, actor Actor) (*Im
 	type storedEvidence struct {
 		id      string
 		storage string
-		dataKey string
-		file    loadedEvidence
+		dataKey []byte
+		size    int64
+		digest  string
 	}
 	stored := make([]storedEvidence, 0, len(pkg.Evidence))
 	byKey := make(map[string]storedEvidence, len(pkg.Evidence))
@@ -97,17 +113,11 @@ func (s *Store) ImportPackage(ctx context.Context, dir string, actor Actor) (*Im
 			cleanup()
 			return nil, err
 		}
-		sealedKey, err := db.SealVerificationDataKey(dataKey)
-		if err != nil {
-			cleanup()
-			return nil, fmt.Errorf("seal verification evidence key: %w", err)
-		}
 		storage, size, digest, err := s.vault.Put(id, dataKey, loaded.plain)
 		if err != nil {
 			cleanup()
 			return nil, fmt.Errorf("store evidence %q: %w", ev.Key, err)
 		}
-		loaded.sha = digest
 		// Read it back immediately so corrupt writes never reach the database.
 		roundTrip, err := s.vault.Open(id, dataKey, storage, digest)
 		if err != nil || len(roundTrip) != len(loaded.plain) {
@@ -115,18 +125,35 @@ func (s *Store) ImportPackage(ctx context.Context, dir string, actor Actor) (*Im
 			cleanup()
 			return nil, fmt.Errorf("verify stored evidence %q: write-back check failed", ev.Key)
 		}
-		item := storedEvidence{id: id, storage: storage, dataKey: sealedKey, file: loaded}
-		_ = size
+		item := storedEvidence{
+			id: id, storage: storage, dataKey: dataKey,
+			size: size, digest: digest,
+		}
 		stored = append(stored, item)
 		byKey[ev.Key] = item
 	}
 
+	releaseSecretKey := db.HoldSecretKeyForWrite()
+	defer releaseSecretKey()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		cleanup()
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := db.LockVerificationEvidenceForSecretWrite(ctx, tx); err != nil {
+		cleanup()
+		return nil, err
+	}
+	sealedDataKeys := make(map[string]string, len(pkg.Evidence))
+	for _, ev := range pkg.Evidence {
+		sealed, err := db.SealVerificationDataKey(byKey[ev.Key].dataKey)
+		if err != nil {
+			cleanup()
+			return nil, fmt.Errorf("seal verification evidence key: %w", err)
+		}
+		sealedDataKeys[ev.Key] = sealed
+	}
 
 	result := &ImportResult{FindingID: pkg.FindingID}
 	claimIDs := make(map[string]string, len(pkg.Claims))
@@ -156,8 +183,8 @@ func (s *Store) ImportPackage(ctx context.Context, dir string, actor Actor) (*Im
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
 			item.id, pkg.FindingID, ev.Key, string(ev.Kind), string(ev.ProofBasis),
 			strings.TrimSpace(ev.Description), strings.TrimSpace(ev.MediaType), original,
-			int64(len(item.file.plain)), item.file.sha, string(ev.Sensitivity),
-			item.storage, item.dataKey, actor.Kind, actor.Name, actor.UserID); err != nil {
+			item.size, item.digest, string(ev.Sensitivity),
+			item.storage, sealedDataKeys[ev.Key], actor.Kind, actor.Name, actor.UserID); err != nil {
 			cleanup()
 			return nil, fmt.Errorf("insert evidence %q: %w", ev.Key, err)
 		}
@@ -180,7 +207,7 @@ func (s *Store) ImportPackage(ctx context.Context, dir string, actor Actor) (*Im
 		if _, err := tx.ExecContext(ctx, `INSERT INTO verification_checks
 			(id,finding_id,evidence_ids,validator,status,summary)
 			VALUES ($1,$2,ARRAY(SELECT jsonb_array_elements_text($3::jsonb)::uuid),'file_integrity','passed',$4)`,
-			id, pkg.FindingID, uuidArrayJSON(inputs), "stored artifact matches SHA-256 "+byKey[ev.Key].file.sha); err != nil {
+			id, pkg.FindingID, uuidArrayJSON(inputs), "stored artifact matches SHA-256 "+byKey[ev.Key].digest); err != nil {
 			cleanup()
 			return nil, err
 		}
@@ -193,7 +220,6 @@ func (s *Store) ImportPackage(ctx context.Context, dir string, actor Actor) (*Im
 				ids = append(ids, item.id)
 			}
 		}
-		sort.Strings(got.InputKeys)
 		sort.Strings(ids)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO verification_checks
 			(id,finding_id,evidence_ids,validator,status,summary)
@@ -228,14 +254,14 @@ func requireOperator(actor Actor) error {
 	return nil
 }
 
-func (s *Store) ReviseClaim(ctx context.Context, findingID int64, claimID, statement, conditions string, actor Actor) (*Claim, error) {
+func (s *Store) ReviseClaim(ctx context.Context, findingID int64, input ReviseClaimInput) (*Claim, error) {
 	if s.db == nil {
 		return nil, errors.New("verification store is not configured")
 	}
-	if _, err := uuid.Parse(claimID); err != nil {
+	if _, err := uuid.Parse(input.ClaimID); err != nil {
 		return nil, fmt.Errorf("%w: claim_id must be a UUID", ErrInvalidInput)
 	}
-	if err := requireOperator(actor); err != nil {
+	if err := requireOperator(input.Actor); err != nil {
 		return nil, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -245,7 +271,7 @@ func (s *Store) ReviseClaim(ctx context.Context, findingID int64, claimID, state
 	defer tx.Rollback()
 	var old Claim
 	if err := tx.QueryRowContext(ctx, `SELECT id::text,lineage_id::text,finding_id,version,current,kind,statement,conditions,actor_kind,actor_name,created_at
-		FROM verification_claims WHERE id=$1 AND finding_id=$2 FOR UPDATE`, claimID, findingID).Scan(
+		FROM verification_claims WHERE id=$1 AND finding_id=$2 FOR UPDATE`, input.ClaimID, findingID).Scan(
 		&old.ID, &old.LineageID, &old.FindingID, &old.Version, &old.Current,
 		&old.Kind, &old.Statement, &old.Conditions, &old.Actor.Kind, &old.Actor.Name, &old.CreatedAt,
 	); errors.Is(err, sql.ErrNoRows) {
@@ -256,7 +282,7 @@ func (s *Store) ReviseClaim(ctx context.Context, findingID int64, claimID, state
 	if !old.Current {
 		return nil, ErrClaimNotCurrent
 	}
-	if err := ValidateClaim(old.Kind, statement, conditions); err != nil {
+	if err := ValidateClaim(old.Kind, input.Statement, input.Conditions); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE verification_claims SET current=false WHERE lineage_id=$1 AND current`, old.LineageID); err != nil {
@@ -269,16 +295,16 @@ func (s *Store) ReviseClaim(ctx context.Context, findingID int64, claimID, state
 		Version:    old.Version + 1,
 		Current:    true,
 		Kind:       old.Kind,
-		Statement:  strings.TrimSpace(statement),
-		Conditions: strings.TrimSpace(conditions),
-		Actor:      actor,
+		Statement:  strings.TrimSpace(input.Statement),
+		Conditions: strings.TrimSpace(input.Conditions),
+		Actor:      input.Actor,
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO verification_claims
 		(id,lineage_id,finding_id,version,current,kind,statement,conditions,actor_kind,actor_name,actor_user_id)
 		VALUES ($1,$2,$3,$4,true,$5,$6,$7,$8,$9,$10)
 		RETURNING created_at`,
 		next.ID, next.LineageID, next.FindingID, next.Version, string(next.Kind),
-		next.Statement, next.Conditions, actor.Kind, actor.Name, actor.UserID); err != nil {
+		next.Statement, next.Conditions, input.Actor.Kind, input.Actor.Name, input.Actor.UserID); err != nil {
 		return nil, err
 	}
 	// Evidence remains attached, but no previous verdict carries across: the
@@ -318,47 +344,55 @@ func (s *Store) snapshot(ctx context.Context, q queryer, findingID int64) (Snaps
 	if err := rows.Err(); err != nil {
 		return snap, err
 	}
-	if len(claimIDs) == 0 {
-		return snap, nil
+	if len(claimIDs) > 0 {
+		rawClaims, _ := json.Marshal(claimIDs)
+		rows, err = q.QueryContext(ctx, `SELECT claim_id::text,evidence_id::text,role
+			FROM verification_claim_evidence
+			WHERE claim_id IN (SELECT jsonb_array_elements_text($1::jsonb)::uuid)
+			ORDER BY claim_id,evidence_id,role`, string(rawClaims))
+		if err != nil {
+			return snap, err
+		}
+		for rows.Next() {
+			var claimID, evidenceID string
+			var role EvidenceRole
+			if err := rows.Scan(&claimID, &evidenceID, &role); err != nil {
+				rows.Close()
+				return snap, err
+			}
+			idx := claimIndex[claimID]
+			snap.Claims[idx].Evidence = append(snap.Claims[idx].Evidence, EvidenceLink{EvidenceID: evidenceID, Role: role})
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return snap, err
+		}
 	}
-	rawClaims, _ := json.Marshal(claimIDs)
-	rows, err = q.QueryContext(ctx, `SELECT claim_id::text,evidence_id::text,role
-		FROM verification_claim_evidence
-		WHERE claim_id IN (SELECT jsonb_array_elements_text($1::jsonb)::uuid)
-		ORDER BY claim_id,evidence_id,role`, string(rawClaims))
+	rows, err = q.QueryContext(ctx, `SELECT id::text,to_jsonb(evidence_ids)::text,validator,status,summary,created_at
+		FROM verification_checks WHERE finding_id=$1 ORDER BY created_at,id`, findingID)
 	if err != nil {
 		return snap, err
 	}
-	evidenceWanted := make(map[string]bool)
+	var checks []Check
 	for rows.Next() {
-		var claimID, evidenceID string
-		var role EvidenceRole
-		if err := rows.Scan(&claimID, &evidenceID, &role); err != nil {
+		var c Check
+		var rawIDs string
+		if err := rows.Scan(&c.ID, &rawIDs, &c.Validator, &c.Status, &c.Summary, &c.CreatedAt); err != nil {
 			rows.Close()
 			return snap, err
 		}
-		idx := claimIndex[claimID]
-		snap.Claims[idx].Evidence = append(snap.Claims[idx].Evidence, EvidenceLink{EvidenceID: evidenceID, Role: role})
-		evidenceWanted[evidenceID] = true
+		_ = json.Unmarshal([]byte(rawIDs), &c.EvidenceIDs)
+		checks = append(checks, c)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return snap, err
 	}
-	if len(evidenceWanted) == 0 {
-		return snap, nil
-	}
-	ids := make([]string, 0, len(evidenceWanted))
-	for id := range evidenceWanted {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	rawEvidence, _ := json.Marshal(ids)
 	rows, err = q.QueryContext(ctx, `SELECT id::text,source_key,kind,proof_basis,description,media_type,
 		original_name,size_bytes,plain_sha256,sensitivity
 		FROM verification_evidence
-		WHERE id IN (SELECT jsonb_array_elements_text($1::jsonb)::uuid)
-		ORDER BY id`, string(rawEvidence))
+		WHERE finding_id=$1
+		ORDER BY id`, findingID)
 	if err != nil {
 		return snap, err
 	}
@@ -377,27 +411,14 @@ func (s *Store) snapshot(ctx context.Context, q queryer, findingID int64) (Snaps
 	if err := rows.Err(); err != nil {
 		return snap, err
 	}
-	rows, err = q.QueryContext(ctx, `SELECT id::text,to_jsonb(evidence_ids)::text,validator,status,summary,created_at
-		FROM verification_checks WHERE finding_id=$1 ORDER BY created_at,id`, findingID)
-	if err != nil {
-		return snap, err
-	}
-	for rows.Next() {
-		var c Check
-		var rawIDs string
-		if err := rows.Scan(&c.ID, &rawIDs, &c.Validator, &c.Status, &c.Summary, &c.CreatedAt); err != nil {
-			rows.Close()
-			return snap, err
-		}
-		_ = json.Unmarshal([]byte(rawIDs), &c.EvidenceIDs)
+	for _, c := range checks {
 		for _, id := range c.EvidenceIDs {
 			if idx, ok := evIndex[id]; ok {
 				snap.Evidence[idx].Checks = append(snap.Evidence[idx].Checks, c)
 			}
 		}
 	}
-	rows.Close()
-	return snap, rows.Err()
+	return snap, nil
 }
 
 func (s *Store) StartRun(ctx context.Context, findingID int64, actor Actor) (*Run, error) {
@@ -407,7 +428,31 @@ func (s *Store) StartRun(ctx context.Context, findingID int64, actor Actor) (*Ru
 	if err := requireOperator(actor); err != nil {
 		return nil, err
 	}
-	snap, err := s.snapshot(ctx, s.db, findingID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	lockedClaims, err := tx.QueryContext(ctx, `SELECT id::text
+		FROM verification_claims
+		WHERE finding_id=$1 AND current
+		ORDER BY id
+		FOR UPDATE`, findingID)
+	if err != nil {
+		return nil, err
+	}
+	for lockedClaims.Next() {
+		var lockedID string
+		if err := lockedClaims.Scan(&lockedID); err != nil {
+			lockedClaims.Close()
+			return nil, err
+		}
+	}
+	lockedClaims.Close()
+	if err := lockedClaims.Err(); err != nil {
+		return nil, err
+	}
+	snap, err := s.snapshot(ctx, tx, findingID)
 	if err != nil {
 		return nil, err
 	}
@@ -443,7 +488,7 @@ func (s *Store) StartRun(ctx context.Context, findingID int64, actor Actor) (*Ru
 		Actor:          actor,
 		CreatedAt:      time.Now(),
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO verification_runs
+	_, err = tx.ExecContext(ctx, `INSERT INTO verification_runs
 		(id,finding_id,status,policy_version,snapshot,snapshot_sha256,claim_sha256,actor_kind,actor_name,actor_user_id)
 		VALUES ($1,$2,'queued',$3,$4,$5,$6,$7,$8,$9)`,
 		run.ID, findingID, PolicyVersion, rawSnap, fp, rawHashes, actor.Kind, actor.Name, actor.UserID)
@@ -454,8 +499,11 @@ func (s *Store) StartRun(ctx context.Context, findingID int64, actor Actor) (*Ru
 		return nil, err
 	}
 	var created time.Time
-	_ = s.db.QueryRowContext(ctx, `SELECT created_at FROM verification_runs WHERE id=$1`, run.ID).Scan(&created)
+	_ = tx.QueryRowContext(ctx, `SELECT created_at FROM verification_runs WHERE id=$1`, run.ID).Scan(&created)
 	run.CreatedAt = created
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	return run, nil
 }
 
@@ -586,26 +634,29 @@ func (s *Store) FailRun(ctx context.Context, runID, model, reason string) error 
 	return err
 }
 
-func (s *Store) AddDecision(ctx context.Context, findingID int64, claimID, runID string, decision Verdict, rationale string, actor Actor) (*HumanDecision, error) {
+func (s *Store) AddDecision(ctx context.Context, findingID int64, input DecisionInput) (*HumanDecision, error) {
 	if s.db == nil {
 		return nil, errors.New("verification store is not configured")
 	}
 	if findingID <= 0 {
 		return nil, fmt.Errorf("%w: finding_id must be positive", ErrInvalidInput)
 	}
-	if _, err := uuid.Parse(claimID); err != nil {
+	if _, err := uuid.Parse(input.ClaimID); err != nil {
 		return nil, fmt.Errorf("%w: claim_id must be a UUID", ErrInvalidInput)
 	}
-	if _, err := uuid.Parse(runID); err != nil {
+	if _, err := uuid.Parse(input.RunID); err != nil {
 		return nil, fmt.Errorf("%w: run_id must be a UUID", ErrInvalidInput)
 	}
-	if err := requireOperator(actor); err != nil {
+	if err := requireOperator(input.Actor); err != nil {
 		return nil, err
 	}
-	if !decision.Valid() {
+	if !input.Decision.Valid() {
 		return nil, fmt.Errorf("%w: invalid decision", ErrInvalidInput)
 	}
-	if err := validateText("override rationale", rationale, 4000); err != nil {
+	if !input.ProofBasis.ValidHumanDecision() {
+		return nil, fmt.Errorf("%w: invalid proof basis", ErrInvalidInput)
+	}
+	if err := validateText("override rationale", input.Rationale, 4000); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -615,7 +666,7 @@ func (s *Store) AddDecision(ctx context.Context, findingID int64, claimID, runID
 	defer tx.Rollback()
 	var lockedClaim string
 	if err := tx.QueryRowContext(ctx, `SELECT id::text FROM verification_claims
-		WHERE id=$1 AND finding_id=$2 AND current FOR UPDATE`, claimID, findingID).Scan(&lockedClaim); err != nil {
+		WHERE id=$1 AND finding_id=$2 AND current FOR UPDATE`, input.ClaimID, findingID).Scan(&lockedClaim); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNoMachineVerdict
 		}
@@ -629,31 +680,33 @@ func (s *Store) AddDecision(ctx context.Context, findingID int64, claimID, runID
 		JOIN verification_runs r ON r.id=v.run_id
 		WHERE v.claim_id=$1 AND v.run_id=$2
 		  AND c.finding_id=$3 AND r.finding_id=$3 AND c.current
-		  AND v.id = (
+		  AND r.id = (
 		      SELECT latest.id
-		      FROM verification_verdicts latest
-		      WHERE latest.claim_id=v.claim_id
+		      FROM verification_runs latest
+		      WHERE latest.finding_id=$3
 		      ORDER BY latest.created_at DESC, latest.id DESC
 		      LIMIT 1
 		  )
-	)`, claimID, runID, findingID).Scan(&exists); err != nil {
+	)`, input.ClaimID, input.RunID, findingID).Scan(&exists); err != nil {
 		return nil, err
 	}
 	if !exists {
 		return nil, ErrNoMachineVerdict
 	}
 	out := &HumanDecision{
-		ID:        uuid.NewString(),
-		ClaimID:   claimID,
-		RunID:     runID,
-		Decision:  decision,
-		Rationale: strings.TrimSpace(rationale),
-		Actor:     actor,
+		ID:         uuid.NewString(),
+		ClaimID:    input.ClaimID,
+		RunID:      input.RunID,
+		Decision:   input.Decision,
+		ProofBasis: input.ProofBasis,
+		Rationale:  strings.TrimSpace(input.Rationale),
+		Actor:      input.Actor,
 	}
 	err = tx.QueryRowContext(ctx, `INSERT INTO verification_decisions
-		(id,claim_id,run_id,decision,rationale,actor_name,actor_user_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING created_at`,
-		out.ID, claimID, runID, string(decision), out.Rationale, actor.Name, actor.UserID).Scan(&out.CreatedAt)
+		(id,claim_id,run_id,decision,proof_basis,rationale,actor_name,actor_user_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING created_at`,
+		out.ID, input.ClaimID, input.RunID, string(input.Decision), string(input.ProofBasis),
+		out.Rationale, input.Actor.Name, input.Actor.UserID).Scan(&out.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -683,19 +736,16 @@ func (s *Store) FindingVerification(ctx context.Context, findingID int64) (*Find
 	}
 	for metaRows.Next() {
 		var id string
-		var user sql.NullInt64
+		var columns actorColumns
 		var meta struct {
 			actor   Actor
 			created time.Time
 		}
-		if err := metaRows.Scan(&id, &meta.actor.Kind, &meta.actor.Name, &user, &meta.created); err != nil {
+		if err := metaRows.Scan(&id, &columns.Kind, &columns.Name, &columns.UserID, &meta.created); err != nil {
 			metaRows.Close()
 			return nil, err
 		}
-		if user.Valid {
-			actorUserID := user.Int64
-			meta.actor.UserID = &actorUserID
-		}
+		meta.actor = columns.actor()
 		claimMeta[id] = meta
 	}
 	metaRows.Close()
@@ -703,7 +753,7 @@ func (s *Store) FindingVerification(ctx context.Context, findingID int64) (*Find
 		return nil, err
 	}
 	for _, c := range snap.Claims {
-		view := ClaimViewAdding(c)
+		view := claimViewFromSnapshot(c)
 		if meta, ok := claimMeta[c.ID]; ok {
 			view.Actor = meta.actor
 			view.CreatedAt = meta.created
@@ -713,6 +763,7 @@ func (s *Store) FindingVerification(ctx context.Context, findingID int64) (*Find
 			return nil, err
 		} else {
 			view.MachineVerdict, view.HumanDecision, view.Stale = v, d, stale
+			view.Effective = view.EffectiveDecision()
 		}
 		out.Claims = append(out.Claims, view)
 	}
@@ -727,19 +778,16 @@ func (s *Store) FindingVerification(ctx context.Context, findingID int64) (*Find
 	}
 	for evRows.Next() {
 		var id string
-		var user sql.NullInt64
+		var columns actorColumns
 		var meta struct {
 			actor    Actor
 			imported time.Time
 		}
-		if err := evRows.Scan(&id, &meta.actor.Kind, &meta.actor.Name, &user, &meta.imported); err != nil {
+		if err := evRows.Scan(&id, &columns.Kind, &columns.Name, &columns.UserID, &meta.imported); err != nil {
 			evRows.Close()
 			return nil, err
 		}
-		if user.Valid {
-			actorUserID := user.Int64
-			meta.actor.UserID = &actorUserID
-		}
+		meta.actor = columns.actor()
 		evidenceMeta[id] = meta
 	}
 	evRows.Close()
@@ -768,17 +816,14 @@ func (s *Store) FindingVerification(ctx context.Context, findingID int64) (*Find
 	defer rows.Close()
 	for rows.Next() {
 		var r Run
-		var user sql.NullInt64
+		var columns actorColumns
 		var started, finished sql.NullTime
 		if err := rows.Scan(&r.ID, &r.FindingID, &r.Status, &r.PolicyVersion, &r.Model,
-			&r.SnapshotSHA256, &r.Actor.Kind, &r.Actor.Name, &user, &r.Error, &r.CreatedAt,
+			&r.SnapshotSHA256, &columns.Kind, &columns.Name, &columns.UserID, &r.Error, &r.CreatedAt,
 			&started, &finished); err != nil {
 			return nil, err
 		}
-		if user.Valid {
-			id := user.Int64
-			r.Actor.UserID = &id
-		}
+		r.Actor = columns.actor()
 		setTimePtr(&r.StartedAt, started)
 		setTimePtr(&r.FinishedAt, finished)
 		out.Runs = append(out.Runs, r)
@@ -825,7 +870,7 @@ func (s *Store) FindingsForTask(ctx context.Context, taskID int64) (map[int64]*F
 	return out, nil
 }
 
-func ClaimViewAdding(c SnapshotClaim) ClaimView {
+func claimViewFromSnapshot(c SnapshotClaim) ClaimView {
 	return ClaimView{Claim: Claim{
 		ID: c.ID, LineageID: c.LineageID, Version: c.Version, Current: true,
 		Kind: c.Kind, Statement: c.Statement, Conditions: c.Conditions,
@@ -835,7 +880,6 @@ func ClaimViewAdding(c SnapshotClaim) ClaimView {
 func (s *Store) claimVerdicts(ctx context.Context, claimID string, snap Snapshot) (*MachineVerdict, *HumanDecision, bool, error) {
 	var mv *MachineVerdict
 	var rawEvidence string
-	var user sql.NullInt64
 	row := s.db.QueryRowContext(ctx, `SELECT id::text,run_id::text,claim_id::text,verdict,proof_basis,
 		rationale,to_jsonb(evidence_ids)::text,created_at
 		FROM verification_verdicts WHERE claim_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1`, claimID)
@@ -850,22 +894,21 @@ func (s *Store) claimVerdicts(ctx context.Context, claimID string, snap Snapshot
 	}
 	var hd *HumanDecision
 	if mv != nil {
-		row = s.db.QueryRowContext(ctx, `SELECT id::text,claim_id::text,run_id::text,decision,rationale,
+		var columns actorColumns
+		row = s.db.QueryRowContext(ctx, `SELECT id::text,claim_id::text,run_id::text,decision,proof_basis,rationale,
 			actor_name,actor_user_id,created_at
 			FROM verification_decisions
 			WHERE claim_id=$1 AND run_id=$2
 			ORDER BY created_at DESC,id DESC LIMIT 1`, claimID, mv.RunID)
 		d := HumanDecision{}
-		err = row.Scan(&d.ID, &d.ClaimID, &d.RunID, &d.Decision, &d.Rationale, &d.Actor.Name, &user, &d.CreatedAt)
+		err = row.Scan(&d.ID, &d.ClaimID, &d.RunID, &d.Decision, &d.ProofBasis, &d.Rationale,
+			&columns.Name, &columns.UserID, &d.CreatedAt)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, nil, false, err
 		}
 		if err == nil {
-			if user.Valid {
-				id := user.Int64
-				d.Actor.UserID = &id
-			}
-			d.Actor.Kind = "operator"
+			columns.Kind = ActorKindOperator
+			d.Actor = columns.actor()
 			hd = &d
 		}
 	}
@@ -906,9 +949,4 @@ func (s *Store) OpenEvidenceForSnapshot(ev SnapshotEvidence) ([]byte, error) {
 		return nil, errors.New("frozen evidence digest no longer matches the vault metadata")
 	}
 	return s.vault.Open(ev.ID, key, storage, digest)
-}
-
-// EvidenceChecks is exposed for tests and the verifier adapter.
-func (s *Store) EvidenceChecks(ctx context.Context, findingID int64) (Snapshot, error) {
-	return s.snapshot(ctx, s.db, findingID)
 }

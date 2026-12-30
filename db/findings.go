@@ -935,6 +935,14 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 	return d.GetFindingContext(context.Background(), id)
 }
 
+// FindingTaskID returns the owning task for a finding. It exists so callers
+// outside the persistence layer do not need to reach into findings SQL.
+func (d *DB) FindingTaskID(ctx context.Context, findingID int64) (int64, error) {
+	var taskID int64
+	err := d.QueryRowContext(ctx, `SELECT COALESCE(task_id,0) FROM findings WHERE id=$1`, findingID).Scan(&taskID)
+	return taskID, err
+}
+
 // GetFindingContext is GetFinding honoring ctx cancellation and deadlines.
 func (d *DB) GetFindingContext(ctx context.Context, id int64) (*DBFinding, error) {
 	if ctx == nil {

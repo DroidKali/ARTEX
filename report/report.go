@@ -332,14 +332,9 @@ func writeFirmwareVerification(b *strings.Builder, findingID int64, all map[int6
 	for _, claim := range view.Claims {
 		verdict := "unverified"
 		basis := "none"
-		if claim.HumanDecision != nil {
-			verdict = string(claim.HumanDecision.Decision)
-			if claim.MachineVerdict != nil {
-				basis = string(claim.MachineVerdict.ProofBasis)
-			}
-		} else if claim.MachineVerdict != nil {
-			verdict = string(claim.MachineVerdict.Verdict)
-			basis = string(claim.MachineVerdict.ProofBasis)
+		if effective := claim.EffectiveDecision(); effective != nil {
+			verdict = string(effective.Verdict)
+			basis = string(effective.ProofBasis)
 		}
 		statement := strings.Join(strings.Fields(claim.Statement), " ")
 		fmt.Fprintf(b, "- **%s — %s** (`%s`): %s\n", claim.Kind, verdict, basis, statement)
@@ -350,8 +345,9 @@ func writeFirmwareVerification(b *strings.Builder, findingID int64, all map[int6
 			b.WriteString("  - **Stale**: the claim or its evidence changed after this verdict.\n")
 		}
 		if claim.HumanDecision != nil {
-			fmt.Fprintf(b, "  - **Operator decision**: %s by %s.\n",
+			fmt.Fprintf(b, "  - **Operator decision**: %s (`%s`) by %s.\n",
 				claim.HumanDecision.Decision,
+				claim.HumanDecision.ProofBasis,
 				strings.Join(strings.Fields(claim.HumanDecision.Actor.Name), " "))
 			writeVerificationRationale(b, claim.HumanDecision.Rationale)
 			if claim.MachineVerdict != nil {
@@ -361,6 +357,16 @@ func writeFirmwareVerification(b *strings.Builder, findingID int64, all map[int6
 			}
 		} else if claim.MachineVerdict != nil {
 			writeVerificationRationale(b, claim.MachineVerdict.Rationale)
+		}
+	}
+	if len(view.Runs) > 0 {
+		b.WriteString("\n#### Firmware verification runs\n\n")
+		for _, run := range view.Runs {
+			fmt.Fprintf(b, "- `%s` — %s", run.ID, run.Status)
+			if strings.TrimSpace(run.Error) != "" {
+				fmt.Fprintf(b, ": %s", strings.Join(strings.Fields(run.Error), " "))
+			}
+			b.WriteString("\n")
 		}
 	}
 	b.WriteString("\n")
