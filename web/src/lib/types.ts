@@ -645,6 +645,7 @@ export interface VerificationClaim {
   evidence: { evidence_id: string; role: "supports" | "contradicts" | "context" }[];
   machine_verdict?: VerificationMachineVerdict;
   human_decision?: VerificationHumanDecision;
+  effective_decision?: { verdict: VerificationVerdict; proof_basis: VerificationProofBasis };
   stale: boolean;
 }
 
@@ -664,6 +665,7 @@ export interface VerificationHumanDecision {
   claim_id: string;
   run_id: string;
   decision: VerificationVerdict;
+  proof_basis: VerificationProofBasis;
   rationale: string;
   actor: VerificationActor;
   created_at: string;
@@ -721,6 +723,7 @@ export interface VerificationDecisionInput {
   claim_id: string;
   run_id: string;
   decision: VerificationVerdict;
+  proof_basis: VerificationProofBasis;
   rationale: string;
 }
 
